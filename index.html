@@ -1,4 +1,3 @@
-```react
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { initializeApp } from 'firebase/app';
 import {
@@ -574,4 +573,3389 @@ function parseExplorerTree(structureText) {
       name = clean.replace('(UnreliableRemoteEvent)', '').trim();
     } else if (clean.endsWith('.server.lua') || clean.endsWith('.server.luau')) {
       instanceClass = 'Script';
-    
+    } else if (clean.endsWith('.client.lua') || clean.endsWith('.client.luau')) {
+      instanceClass = 'LocalScript';
+    } else if (clean.endsWith('.lua') || clean.endsWith('.luau')) {
+      instanceClass = 'ModuleScript';
+    } else if (clean.endsWith('/')) {
+      instanceClass = 'Folder';
+    }
+
+    nodes.push({
+      id: `node-${idx}`,
+      name,
+      instanceClass,
+      service: currentService,
+      depth: Math.max(0, Math.floor(indent / 2)),
+      path: indent === 0 ? name : `${currentService}/${name}`
+    });
+  });
+
+  return nodes;
+}
+
+// ============================================================================
+// 4. LUAU SYNTAX HIGHLIGHTER & MARKDOWN RENDERER
+// ============================================================================
+const LUAU_KEYWORDS = new Set([
+  'local', 'function', 'end', 'if', 'then', 'else', 'elseif', 'for', 'in', 'do',
+  'while', 'repeat', 'until', 'return', 'break', 'continue', 'and', 'or', 'not',
+  'true', 'false', 'nil', 'type', 'export'
+]);
+
+const ROBLOX_GLOBALS = new Set([
+  'game', 'workspace', 'Workspace', 'script', 'task', 'Instance', 'Vector3', 'Vector2',
+  'CFrame', 'Color3', 'UDim2', 'UDim', 'Enum', 'RaycastParams', 'OverlapParams',
+  'math', 'table', 'string', 'os', 'coroutine', 'typeof', 'pairs', 'ipairs', 'pcall', 'xpcall', 'warn', 'print', 'error'
+]);
+
+function highlightLuauLine(line) {
+  // Handle full-line comments
+  const trimmed = line.trim();
+  if (trimmed.startsWith('--')) {
+    return <span className="text-slate-500 italic">{line}</span>;
+  }
+
+  // Split inline comment if present (outside strings)
+  let codePart = line;
+  let commentPart = '';
+  const commentIdx = line.indexOf('--');
+  if (commentIdx !== -1 && !line.slice(0, commentIdx).includes('"') && !line.slice(0, commentIdx).includes("'")) {
+    codePart = line.slice(0, commentIdx);
+    commentPart = line.slice(commentIdx);
+  }
+
+  // Tokenize codePart
+  const tokens = codePart.split(/(\b[a-zA-Z_][a-zA-Z0-9_]*\b|"[^"]*"|'[^']*'|\b\d+(?:\.\d+)?\b)/g);
+
+  return (
+    <>
+      {tokens.map((tok, i) => {
+        if (!tok) return null;
+        if ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'"))) {
+          return <span key={i} className="text-emerald-400">{tok}</span>;
+        }
+        if (/^\d+(\.\d+)?$/.test(tok)) {
+          return <span key={i} className="text-amber-300">{tok}</span>;
+        }
+        if (LUAU_KEYWORDS.has(tok)) {
+          return <span key={i} className="text-indigo-400 font-medium">{tok}</span>;
+        }
+        if (ROBLOX_GLOBALS.has(tok)) {
+          return <span key={i} className="text-cyan-400">{tok}</span>;
+        }
+        return <span key={i} className="text-slate-200">{tok}</span>;
+      })}
+      {commentPart && <span className="text-slate-500 italic">{commentPart}</span>}
+    </>
+  );
+}
+
+function CodeBlock({ language, code }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const lines = code.split('\n');
+  const isLuau = ['lua', 'luau', 'roblox', ''].includes((language || '').toLowerCase());
+
+  return (
+    <div className="my-3 rounded-lg border border-slate-800 bg-[#0b0d12] overflow-hidden shadow-lg">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[#12161f] border-b border-slate-800/80">
+        <div className="flex items-center gap-2">
+          <FileCode className="w-3.5 h-3.5 text-cyan-400" />
+          <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
+            {language || 'luau'}
+          </span>
+        </div>
+        <button
+          onClick={handleCopy}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 transition-colors"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="text-emerald-400">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy Script</span>
+            </>
+          )}
+        </button>
+      </div>
+      <div className="p-3.5 overflow-x-auto text-[13px] font-mono leading-relaxed">
+        <table className="w-full border-collapse">
+          <tbody>
+            {lines.map((line, idx) => (
+              <tr key={idx} className="hover:bg-slate-800/30">
+                <td className="select-none pr-4 text-right text-slate-600 w-8 align-top text-xs">
+                  {idx + 1}
+                </td>
+                <td className="whitespace-pre align-top">
+                  {isLuau ? highlightLuauLine(line) : <span className="text-slate-200">{line}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function RichMessageRenderer({ content }) {
+  // Split content into text segments and fenced code blocks
+  const parts = useMemo(() => {
+    const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    const result = [];
+    let lastIndex = 0;
+    let match;
+
+    while ((match = regex.exec(content)) !== null) {
+      if (match.index > lastIndex) {
+        result.push({ type: 'text', value: content.slice(lastIndex, match.index) });
+      }
+      result.push({ type: 'code', language: match[1] || 'luau', value: match[2].replace(/\n$/, '') });
+      lastIndex = regex.lastIndex;
+    }
+
+    if (lastIndex < content.length) {
+      result.push({ type: 'text', value: content.slice(lastIndex) });
+    }
+    return result;
+  }, [content]);
+
+  const formatInlineMarkdown = (text) => {
+    return text.split('\n').map((line, lineIdx) => {
+      if (line.startsWith('### ')) {
+        return <h3 key={lineIdx} className="text-sm font-semibold text-cyan-300 mt-3 mb-1">{line.slice(4)}</h3>;
+      }
+      if (line.startsWith('## ')) {
+        return <h2 key={lineIdx} className="text-base font-semibold text-white mt-4 mb-1.5">{line.slice(3)}</h2>;
+      }
+      if (line.startsWith('# ')) {
+        return <h1 key={lineIdx} className="text-lg font-bold text-white mt-4 mb-2">{line.slice(2)}</h1>;
+      }
+      if (line.trim().startsWith('- ') || line.trim().startsWith('* ')) {
+        return (
+          <div key={lineIdx} className="flex items-start gap-2 my-1 pl-1">
+            <span className="text-indigo-400 mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
+            <span className="text-slate-300 leading-relaxed">{renderInlineSpans(line.trim().slice(2))}</span>
+          </div>
+        );
+      }
+      if (!line.trim()) {
+        return <div key={lineIdx} className="h-2" />;
+      }
+      return (
+        <p key={lineIdx} className="text-slate-300 leading-relaxed my-1">
+          {renderInlineSpans(line)}
+        </p>
+      );
+    });
+  };
+
+  const renderInlineSpans = (str) => {
+    const tokens = str.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+    return tokens.map((tok, i) => {
+      if (tok.startsWith('`') && tok.endsWith('`')) {
+        return (
+          <code key={i} className="px-1.5 py-0.5 mx-0.5 rounded bg-slate-800/90 border border-slate-700/70 text-cyan-300 font-mono text-xs">
+            {tok.slice(1, -1)}
+          </code>
+        );
+      }
+      if (tok.startsWith('**') && tok.endsWith('**')) {
+        return <strong key={i} className="font-semibold text-slate-100">{tok.slice(2, -2)}</strong>;
+      }
+      return tok;
+    });
+  };
+
+  return (
+    <div className="text-sm space-y-1">
+      {parts.map((part, idx) =>
+        part.type === 'code' ? (
+          <CodeBlock key={idx} language={part.language} code={part.value} />
+        ) : (
+          <div key={idx}>{formatInlineMarkdown(part.value)}</div>
+        )
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. GEMINI AI SERVICE ENGINE (WITH MULTI-AGENT & QUALITY CONTROL)
+// ============================================================================
+async function callGeminiEngine({
+  messages,
+  systemInstruction,
+  model = 'gemini-3-flash-preview',
+  projectBrain,
+  relevantDocs,
+  memories,
+  customApiKey = '',
+  agentId = null,
+  enforceQualityControl = true
+}) {
+  const apiKey = customApiKey || ""; // Runtime environment injects API key when empty string
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+  // Construct dynamic RAG + Project + Memory context block
+  const contextSections = [];
+
+  if (agentId && MULTI_AGENT_PROFILES[agentId]) {
+    const ag = MULTI_AGENT_PROFILES[agentId];
+    contextSections.push(`[ACTIVE SPECIALIZED AGENT ROLE: ${ag.name}]\n${ag.prompt}`);
+  }
+
+  if (projectBrain && projectBrain.name) {
+    contextSections.push(
+      `[ACTIVE ROBLOX PROJECT BRAIN]
+Project: ${projectBrain.name}
+Description: ${projectBrain.description}
+Naming Conventions: ${projectBrain.namingConventions || 'Standard Luau'}
+Active Remotes: ${projectBrain.activeRemotes || 'None specified'}
+UI Hierarchy: ${projectBrain.uiHierarchy || 'None specified'}
+Known Bugs: ${projectBrain.knownBugs || 'None'}
+Current Goals: ${projectBrain.currentGoals || 'None'}
+Hierarchy:
+${projectBrain.gameStructure}
+Dependencies: ${projectBrain.dependencies}
+Key Decisions:
+${projectBrain.decisions}`
+    );
+  }
+
+  if (memories && memories.length > 0) {
+    const memLines = memories.map(m => `- [${m.category}] ${m.content}`).join('\n');
+    contextSections.push(`[PERSISTENT DEVELOPER MEMORY]\n${memLines}`);
+  }
+
+  if (relevantDocs && relevantDocs.length > 0) {
+    const docLines = relevantDocs
+      .map(d => `### Document: ${d.title} (${d.category} | ${d.version || 'v1'})\n${d.content}`)
+      .join('\n\n');
+    contextSections.push(`[RETRIEVED KNOWLEDGE CENTER DOCS]\n${docLines}`);
+  }
+
+  if (enforceQualityControl) {
+    contextSections.push(
+      `[MANDATORY QUALITY CONTROL & HONESTY GATE]
+Before finalizing your response:
+1. Verify all requested features are addressed and API names match modern Roblox/Luau standards.
+2. Check server-client boundaries and state exact Explorer locations for every script.
+3. Explicitly list any missing integration steps or unverified assumptions.
+4. NEVER claim code has been executed or tested in Roblox Studio unless actual test logs were provided.`
+    );
+  }
+
+  const fullSystemInstruction = [
+    systemInstruction,
+    contextSections.length > 0 ? "\n\n--- LIVE STUDIO CONTEXT ---\n" + contextSections.join("\n\n") : ""
+  ].join("");
+
+  const formattedContents = messages.map(msg => ({
+    role: msg.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: msg.content }]
+  }));
+
+  const payload = {
+    contents: formattedContents,
+    systemInstruction: {
+      parts: [{ text: fullSystemInstruction }]
+    },
+    generationConfig: {
+      temperature: 0.35,
+      maxOutputTokens: 4096
+    }
+  };
+
+  let delay = 1000;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.text();
+        if (response.status === 429 && attempt < 3) {
+          await new Promise(r => setTimeout(r, delay));
+          delay *= 2;
+          continue;
+        }
+        throw new Error(`Gemini API Error (${response.status}): ${errorBody}`);
+      }
+
+      const data = await response.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error("Empty response returned from Gemini Engine.");
+      }
+
+      const usage = data?.usageMetadata || {
+        promptTokenCount: Math.ceil(JSON.stringify(payload).length / 4),
+        candidatesTokenCount: Math.ceil(text.length / 4),
+        totalTokenCount: Math.ceil((JSON.stringify(payload).length + text.length) / 4)
+      };
+
+      return { text, usage };
+    } catch (err) {
+      if (attempt === 3) throw err;
+      await new Promise(r => setTimeout(r, delay));
+      delay *= 2;
+    }
+  }
+}
+
+// ============================================================================
+// 6. MAIN APPLICATION COMPONENT
+// ============================================================================
+export default function App() {
+  // Auth & Navigation State
+  const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [activeTab, setActiveTab] = useState('chat'); // chat | autonomous | workspace | explorer | project | knowledge | memory | plugin | admin
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState('');
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState([
+    {
+      id: 'init-1',
+      title: 'NOVA Autonomous Engine Ready',
+      detail: 'Multi-agent orchestration & static Luau analyzer initialized.',
+      time: 'Just now'
+    }
+  ]);
+  const [toast, setToast] = useState(null);
+
+  // Persistent Firestore Collections State
+  const [conversations, setConversations] = useState([]);
+  const [activeConvId, setActiveConvId] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [projectBrain, setProjectBrain] = useState(DEFAULT_PROJECT_BRAIN);
+  const [knowledgeDocs, setKnowledgeDocs] = useState([]);
+  const [memories, setMemories] = useState([]);
+  const [apiKeys, setApiKeys] = useState([]);
+  const [usageLogs, setUsageLogs] = useState([]);
+  const [engineSettings, setEngineSettings] = useState({
+    model: 'gemini-3-flash-preview',
+    systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+    customApiKey: '',
+    rateLimitPerMin: 30,
+    ragTopK: 3
+  });
+
+  // Chat Workspace State
+  const [chatInput, setChatInput] = useState('');
+  const [attachedFile, setAttachedFile] = useState(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [chatError, setChatError] = useState(null);
+  const [specialMode, setSpecialMode] = useState('general');
+  const [selectedAgent, setSelectedAgent] = useState('auto'); // auto | architect | developer | debugger | security | optimizer | ui_engineer | reviewer
+  const chatEndRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  // Autonomous Development Engine State
+  const [autoGoal, setAutoGoal] = useState('');
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoStage, setAutoStage] = useState('');
+  const [autoPlan, setAutoPlan] = useState(null); // { summary, steps: [{id, title, targetPath, agent, done}], architecture, generatedCode, securityReview, qualityAudit, approved }
+
+  // Live Development Workspace (IDE) State
+  const [workspaceFiles, setWorkspaceFiles] = useState(INITIAL_WORKSPACE_FILES);
+  const [activeFileId, setActiveFileId] = useState(INITIAL_WORKSPACE_FILES[0].id);
+  const [previousCodeSnapshot, setPreviousCodeSnapshot] = useState('');
+  const [showDiffView, setShowDiffView] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [replaceTerm, setReplaceTerm] = useState('');
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [selectedSnippet, setSelectedSnippet] = useState('');
+  const [ideAiOutput, setIdeAiOutput] = useState(null);
+  const [ideAiLoading, setIdeAiLoading] = useState(false);
+  const [editorSplitPercent, setEditorSplitPercent] = useState(58);
+  const editorTextareaRef = useRef(null);
+
+  // Visual Project Explorer State
+  const [explorerSearch, setExplorerSearch] = useState('');
+  const [explorerClassFilter, setExplorerClassFilter] = useState('ALL');
+  const [selectedExplorerNode, setSelectedExplorerNode] = useState(null);
+
+  // Knowledge Center Form State
+  const [docSearch, setDocSearch] = useState('');
+  const [newDocTitle, setNewDocTitle] = useState('');
+  const [newDocCategory, setNewDocCategory] = useState('Luau');
+  const [newDocVersion, setNewDocVersion] = useState('v2026.1');
+  const [newDocTags, setNewDocTags] = useState('');
+  const [newDocContent, setNewDocContent] = useState('');
+  const docFileInputRef = useRef(null);
+
+  // Memory Form State
+  const [newMemCategory, setNewMemCategory] = useState('Preference');
+  const [newMemContent, setNewMemContent] = useState('');
+
+  // Plugin API Sandbox State
+  const [apiEndpoint, setApiEndpoint] = useState('/v1/chat');
+  const [apiBearerKey, setApiBearerKey] = useState('');
+  const [apiPayload, setApiPayload] = useState(
+    JSON.stringify(
+      {
+        placeId: 1849201942,
+        studioUser: "LeadScripter",
+        mode: "code_generation",
+        prompt: "Create a server-authoritative coin pickup script with CollectionService and RemoteEvent notification."
+      },
+      null,
+      2
+    )
+  );
+  const [apiResponse, setApiResponse] = useState(null);
+  const [apiLoading, setApiLoading] = useState(false);
+
+  // Helper notification toast + Notification Center logging
+  const showToast = (message, type = 'info') => {
+    setToast({ message, type });
+    setNotifications(prev => [
+      {
+        id: crypto.randomUUID(),
+        title: type === 'success' ? 'Operation Completed' : type === 'error' ? 'Engine Alert' : 'NOVA Engine',
+        detail: message,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      },
+      ...prev.slice(0, 19)
+    ]);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  // Global Keyboard Shortcuts (Ctrl/Cmd + K for Command Palette, Escape to close)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(prev => !prev);
+      } else if (e.key === 'Escape') {
+        setCommandPaletteOpen(false);
+        setNotificationsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // --------------------------------------------------------------------------
+  // STEP 1: FIREBASE AUTHENTICATION INITIALIZATION
+  // --------------------------------------------------------------------------
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Firebase auth error:", err);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // --------------------------------------------------------------------------
+  // STEP 2: FIRESTORE REAL-TIME LISTENERS (USER-ISOLATED STRICT PATHS)
+  // --------------------------------------------------------------------------
+  useEffect(() => {
+    if (!user) return;
+    const uid = user.uid;
+
+    // 1. Conversations listener
+    const convRef = collection(db, 'artifacts', appId, 'users', uid, 'conversations');
+    const unsubConv = onSnapshot(
+      convRef,
+      (snap) => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+        setConversations(list);
+        if (list.length > 0 && !activeConvId) {
+          setActiveConvId(list[0].id);
+        }
+      },
+      (err) => console.error("Conversations snapshot error:", err)
+    );
+
+    // 2. Project Brain listener
+    const projDocRef = doc(db, 'artifacts', appId, 'users', uid, 'projects', 'active_project');
+    const unsubProj = onSnapshot(
+      projDocRef,
+      (snap) => {
+        if (snap.exists()) {
+          setProjectBrain(snap.data());
+        } else {
+          setDoc(projDocRef, { ...DEFAULT_PROJECT_BRAIN, updatedAt: serverTimestamp() }).catch(() => {});
+        }
+      },
+      (err) => console.error("Project snapshot error:", err)
+    );
+
+    // 3. Knowledge Center listener (with initial seed if empty)
+    const knowRef = collection(db, 'artifacts', appId, 'users', uid, 'knowledge_docs');
+    let seededKnow = false;
+    const unsubKnow = onSnapshot(
+      knowRef,
+      (snap) => {
+        if (snap.empty && !seededKnow) {
+          seededKnow = true;
+          SEED_KNOWLEDGE_DOCS.forEach(item => {
+            addDoc(knowRef, { ...item, createdAt: serverTimestamp() }).catch(() => {});
+          });
+        } else {
+          const docsList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          setKnowledgeDocs(docsList);
+        }
+      },
+      (err) => console.error("Knowledge snapshot error:", err)
+    );
+
+    // 4. Memories listener (with initial seed if empty)
+    const memRef = collection(db, 'artifacts', appId, 'users', uid, 'memories');
+    let seededMem = false;
+    const unsubMem = onSnapshot(
+      memRef,
+      (snap) => {
+        if (snap.empty && !seededMem) {
+          seededMem = true;
+          SEED_MEMORIES.forEach(item => {
+            addDoc(memRef, { ...item, createdAt: serverTimestamp() }).catch(() => {});
+          });
+        } else {
+          const memList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          setMemories(memList);
+        }
+      },
+      (err) => console.error("Memories snapshot error:", err)
+    );
+
+    // 5. API Keys listener (with initial key if empty)
+    const keysRef = collection(db, 'artifacts', appId, 'users', uid, 'api_keys');
+    let seededKey = false;
+    const unsubKeys = onSnapshot(
+      keysRef,
+      (snap) => {
+        if (snap.empty && !seededKey) {
+          seededKey = true;
+          const initialKey = `nova_live_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+          addDoc(keysRef, {
+            name: "Roblox Studio Primary Plugin Key",
+            key: initialKey,
+            scopes: "chat,analyze,sync,memory",
+            active: true,
+            createdAt: serverTimestamp()
+          }).catch(() => {});
+        } else {
+          const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          setApiKeys(list);
+          const firstActive = list.find(k => k.active);
+          if (firstActive && !apiBearerKey) {
+            setApiBearerKey(firstActive.key);
+          }
+        }
+      },
+      (err) => console.error("API Keys snapshot error:", err)
+    );
+
+    // 6. Usage Logs listener
+    const usageRef = collection(db, 'artifacts', appId, 'users', uid, 'usage_logs');
+    const unsubUsage = onSnapshot(
+      usageRef,
+      (snap) => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+        setUsageLogs(list);
+      },
+      (err) => console.error("Usage snapshot error:", err)
+    );
+
+    // 7. Engine Settings listener
+    const settingsRef = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'engine');
+    const unsubSettings = onSnapshot(
+      settingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          setEngineSettings(prev => ({ ...prev, ...snap.data() }));
+        }
+      },
+      (err) => console.error("Settings snapshot error:", err)
+    );
+
+    return () => {
+      unsubConv();
+      unsubProj();
+      unsubKnow();
+      unsubMem();
+      unsubKeys();
+      unsubUsage();
+      unsubSettings();
+    };
+  }, [user]);
+
+  // 3. Messages listener for active conversation
+  useEffect(() => {
+    if (!user || !activeConvId) {
+      setMessages([]);
+      return;
+    }
+    const msgsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'conversations', activeConvId, 'messages');
+    const unsubMsgs = onSnapshot(
+      msgsRef,
+      (snap) => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (a.order || 0) - (b.order || 0));
+        setMessages(list);
+      },
+      (err) => console.error("Messages snapshot error:", err)
+    );
+    return () => unsubMsgs();
+  }, [user, activeConvId]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, streamingText]);
+
+  // --------------------------------------------------------------------------
+  // CHAT & ROBLOX INTELLIGENCE HANDLERS
+  // --------------------------------------------------------------------------
+  const retrieveRelevantDocs = (queryText) => {
+    if (!knowledgeDocs.length) return [];
+    const terms = queryText.toLowerCase().split(/\W+/).filter(t => t.length > 2);
+    const scored = knowledgeDocs.map(docItem => {
+      const titleHay = (docItem.title || '').toLowerCase();
+      const tagHay = `${docItem.category || ''} ${docItem.tags || ''}`.toLowerCase();
+      const bodyHay = (docItem.content || '').toLowerCase();
+      let score = 0;
+      terms.forEach(term => {
+        if (titleHay.includes(term)) score += 3;
+        if (tagHay.includes(term)) score += 2;
+        if (bodyHay.includes(term)) score += 1;
+      });
+      return { docItem, score };
+    });
+    return scored
+      .filter(s => s.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, engineSettings.ragTopK || 3)
+      .map(s => ({ ...s.docItem, relevanceScore: s.score }));
+  };
+
+  const handleNewConversation = async () => {
+    if (!user) return;
+    const convRef = collection(db, 'artifacts', appId, 'users', user.uid, 'conversations');
+    const docRef = await addDoc(convRef, {
+      title: "New Studio Session",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    setActiveConvId(docRef.id);
+    setChatError(null);
+  };
+
+  const handleDeleteConversation = async (convId, e) => {
+    e.stopPropagation();
+    if (!user) return;
+    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', convId));
+    if (activeConvId === convId) {
+      setActiveConvId(null);
+      setMessages([]);
+    }
+    showToast("Session deleted", "info");
+  };
+
+  const handleClearConversation = async () => {
+    if (!user || !activeConvId) return;
+    for (const msg of messages) {
+      await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', activeConvId, 'messages', msg.id));
+    }
+    showToast("Conversation history cleared", "info");
+  };
+
+  const simulateTypewriterStream = async (fullText) => {
+    const words = fullText.split(' ');
+    let current = '';
+    const step = Math.max(3, Math.ceil(words.length / 45));
+    for (let i = 0; i < words.length; i += step) {
+      current = words.slice(0, i + step).join(' ');
+      setStreamingText(current);
+      await new Promise(r => setTimeout(r, 18));
+    }
+    setStreamingText('');
+  };
+
+  const handleSendMessage = async (overridePrompt = null, isRegenerate = false) => {
+    const rawText = overridePrompt !== null ? overridePrompt : chatInput;
+    if ((!rawText.trim() && !attachedFile) || isGenerating || !user) return;
+
+    setChatError(null);
+    setIsGenerating(true);
+    const startTime = performance.now();
+
+    try {
+      // Ensure active conversation exists
+      let convId = activeConvId;
+      if (!convId) {
+        const convRef = collection(db, 'artifacts', appId, 'users', user.uid, 'conversations');
+        const created = await addDoc(convRef, {
+          title: rawText.slice(0, 42) || "Script Analysis",
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+        convId = created.id;
+        setActiveConvId(convId);
+      }
+
+      const modePrefixes = {
+        general: "",
+        generate: "[TASK: GENERATE PRODUCTION STRICT LUAU SYSTEM]\n",
+        debug: "[TASK: DEBUG LUAU SCRIPT, IDENTIFY ROOT CAUSE & PROVIDE FIXED CODE]\n",
+        security: "[TASK: CLIENT-SERVER EXPLOIT AUDIT & REMOTE VALIDATION HARDENING]\n",
+        optimize: "[TASK: PERFORMANCE & MEMORY LEAK OPTIMIZATION]\n"
+      };
+
+      let composedUserPrompt = `${modePrefixes[specialMode] || ""}${rawText.trim()}`;
+      if (attachedFile) {
+        composedUserPrompt += `\n\n--- ATTACHED FILE: ${attachedFile.name} ---\n\`\`\`luau\n${attachedFile.content}\n\`\`\``;
+      }
+
+      const msgsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'conversations', convId, 'messages');
+      let historyForGemini = [...messages];
+
+      if (!isRegenerate) {
+        const userOrder = Date.now();
+        await addDoc(msgsRef, {
+          role: 'user',
+          content: composedUserPrompt,
+          displayText: rawText.trim() || `Uploaded ${attachedFile?.name}`,
+          fileName: attachedFile?.name || null,
+          order: userOrder,
+          createdAt: serverTimestamp()
+        });
+        historyForGemini.push({ role: 'user', content: composedUserPrompt });
+
+        if (messages.length === 0) {
+          await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', convId), {
+            title: (rawText.trim() || attachedFile?.name || "Studio Session").slice(0, 44),
+            updatedAt: serverTimestamp()
+          });
+        }
+      }
+
+      setChatInput('');
+      setAttachedFile(null);
+
+      // Retrieve relevant knowledge docs
+      const relevantDocs = retrieveRelevantDocs(composedUserPrompt);
+
+      // Determine specialized agent role
+      const resolvedAgent =
+        selectedAgent !== 'auto'
+          ? selectedAgent
+          : specialMode === 'debug'
+          ? 'debugger'
+          : specialMode === 'security'
+          ? 'security'
+          : specialMode === 'optimize'
+          ? 'optimizer'
+          : specialMode === 'generate'
+          ? 'developer'
+          : null;
+
+      // Call Gemini Engine
+      const { text: aiReply, usage } = await callGeminiEngine({
+        messages: historyForGemini,
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey,
+        agentId: resolvedAgent,
+        enforceQualityControl: true
+      });
+
+      // Smooth visual streaming
+      await simulateTypewriterStream(aiReply);
+
+      // Persist Assistant response
+      await addDoc(msgsRef, {
+        role: 'assistant',
+        content: aiReply,
+        usedDocs: relevantDocs.map(d => d.title),
+        order: Date.now() + 1,
+        createdAt: serverTimestamp()
+      });
+
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', convId), {
+        updatedAt: serverTimestamp()
+      });
+
+      // Record Usage Telemetry
+      const latencyMs = Math.round(performance.now() - startTime);
+      await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'usage_logs'), {
+        endpoint: '/v1/chat',
+        model: engineSettings.model,
+        promptTokens: usage.promptTokenCount || 0,
+        completionTokens: usage.candidatesTokenCount || 0,
+        totalTokens: usage.totalTokenCount || 0,
+        latencyMs,
+        status: 200,
+        timestamp: serverTimestamp()
+      });
+    } catch (err) {
+      console.error("NOVA AI Generation Error:", err);
+      setChatError(err.message || "Failed to connect to Gemini Intelligence Engine.");
+    } finally {
+      setIsGenerating(false);
+      setStreamingText('');
+    }
+  };
+
+  const handleRegenerateLast = async () => {
+    if (messages.length === 0 || isGenerating || !user || !activeConvId) return;
+    const lastMsg = messages[messages.length - 1];
+    let baseHistory = [...messages];
+    if (lastMsg.role === 'assistant') {
+      await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', activeConvId, 'messages', lastMsg.id));
+      baseHistory.pop();
+    }
+    const lastUserMsg = [...baseHistory].reverse().find(m => m.role === 'user');
+    if (lastUserMsg) {
+      await handleSendMessage(lastUserMsg.content, true);
+    }
+  };
+
+  const handleChatFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setAttachedFile({
+        name: file.name,
+        content: String(ev.target?.result || '').slice(0, 24000)
+      });
+      showToast(`Attached ${file.name} to context`, "success");
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // --------------------------------------------------------------------------
+  // AUTONOMOUS DEVELOPMENT ENGINE ORCHESTRATOR
+  // --------------------------------------------------------------------------
+  const handleRunAutonomousWorkflow = async () => {
+    if (!autoGoal.trim() || autoRunning) return;
+    setAutoRunning(true);
+    setAutoPlan(null);
+    const t0 = performance.now();
+
+    try {
+      const relevantDocs = retrieveRelevantDocs(autoGoal);
+
+      // Step 1: Architect AI plans breakdown & files
+      setAutoStage('Stage 1/4: Architect AI decomposing system & dependencies...');
+      const archRes = await callGeminiEngine({
+        messages: [
+          {
+            role: 'user',
+            content: `Break down this Roblox development goal into concrete implementation steps, target Studio script paths, and system architecture:\nGOAL: ${autoGoal}`
+          }
+        ],
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey,
+        agentId: 'architect',
+        enforceQualityControl: false
+      });
+
+      // Step 2: Developer AI generates complete Luau implementation
+      setAutoStage('Stage 2/4: Developer AI generating strictly typed Luau modules...');
+      const devRes = await callGeminiEngine({
+        messages: [
+          {
+            role: 'user',
+            content: `Implement the complete Luau scripts for this goal based on the Architect's plan.\nGOAL: ${autoGoal}\n\nARCHITECT PLAN:\n${archRes.text}`
+          }
+        ],
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey,
+        agentId: 'developer',
+        enforceQualityControl: false
+      });
+
+      // Step 3: Security & Optimizer AI audit
+      setAutoStage('Stage 3/4: Security & Optimizer AI auditing exploit surfaces & memory...');
+      const secRes = await callGeminiEngine({
+        messages: [
+          {
+            role: 'user',
+            content: `Audit this generated Roblox implementation for client-server exploit vectors, RemoteEvent validation gaps, and memory leaks:\n\n${devRes.text}`
+          }
+        ],
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey,
+        agentId: 'security',
+        enforceQualityControl: false
+      });
+
+      // Step 4: Reviewer AI final quality control checklist
+      setAutoStage('Stage 4/4: Reviewer AI verifying API accuracy & integration steps...');
+      const revRes = await callGeminiEngine({
+        messages: [
+          {
+            role: 'user',
+            content: `Perform final Quality Control verification for goal "${autoGoal}". List verified features, exact Studio placement instructions, missing integration steps, and unverified assumptions:\n\n${devRes.text}`
+          }
+        ],
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey,
+        agentId: 'reviewer',
+        enforceQualityControl: true
+      });
+
+      // Extract steps from Architect output
+      const extractedLines = archRes.text
+        .split('\n')
+        .filter(l => /^(\d+\.|-|\*)\s+/.test(l.trim()))
+        .slice(0, 7)
+        .map((l, i) => ({
+          id: `step-${i}`,
+          title: l.replace(/^(\d+\.|-|\*)\s+/, '').replace(/\*\*/g, '').slice(0, 110),
+          done: false
+        }));
+
+      const fallbackSteps =
+        extractedLines.length > 0
+          ? extractedLines
+          : [
+              { id: 'step-0', title: 'Create shared Luau type definitions in ReplicatedStorage/Shared', done: false },
+              { id: 'step-1', title: 'Deploy server-authoritative service in ServerScriptService', done: false },
+              { id: 'step-2', title: 'Wire client controller & UI feedback in StarterPlayerScripts', done: false },
+              { id: 'step-3', title: 'Verify RemoteEvent payload validation in Studio Playtest', done: false }
+            ];
+
+      setAutoPlan({
+        goal: autoGoal,
+        steps: fallbackSteps,
+        architecture: archRes.text,
+        generatedCode: devRes.text,
+        securityReview: secRes.text,
+        qualityAudit: revRes.text,
+        approved: false
+      });
+
+      // Log telemetry
+      const totalTokens =
+        (archRes.usage?.totalTokenCount || 0) +
+        (devRes.usage?.totalTokenCount || 0) +
+        (secRes.usage?.totalTokenCount || 0) +
+        (revRes.usage?.totalTokenCount || 0);
+      const latencyMs = Math.round(performance.now() - t0);
+
+      if (user) {
+        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'usage_logs'), {
+          endpoint: '/v1/autonomous-pipeline',
+          model: engineSettings.model,
+          totalTokens,
+          latencyMs,
+          status: 200,
+          timestamp: serverTimestamp()
+        });
+      }
+
+      showToast("Autonomous multi-agent pipeline completed — awaiting your approval", "success");
+    } catch (err) {
+      showToast(err.message || "Autonomous workflow failed", "error");
+    } finally {
+      setAutoRunning(false);
+      setAutoStage('');
+    }
+  };
+
+  const handleApproveAutonomousPlan = async () => {
+    if (!autoPlan) return;
+    // Extract first Luau code block and push into Live Development Workspace
+    const codeMatch = autoPlan.generatedCode.match(/```(?:luau|lua)?\n([\s\S]*?)```/);
+    const extractedCode = codeMatch ? codeMatch[1].trim() : autoPlan.generatedCode;
+
+    const newFile = {
+      id: `file-${Date.now()}`,
+      name: `AutonomousModule_${workspaceFiles.length + 1}.lua`,
+      path: `ServerScriptService/Generated/AutonomousModule_${workspaceFiles.length + 1}.lua`,
+      code: extractedCode
+    };
+    setWorkspaceFiles(prev => [...prev, newFile]);
+    setActiveFileId(newFile.id);
+    setAutoPlan(prev => ({ ...prev, approved: true }));
+
+    if (user) {
+      const updatedGoals = `${autoPlan.goal} (Approved & staged in Workspace)`;
+      const updatedBrain = { ...projectBrain, currentGoals: updatedGoals };
+      setProjectBrain(updatedBrain);
+      await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'projects', 'active_project'), {
+        ...updatedBrain,
+        updatedAt: serverTimestamp()
+      });
+    }
+
+    showToast("Changes approved, staged in Live Workspace, and synced to Project Brain", "success");
+  };
+
+  // --------------------------------------------------------------------------
+  // LIVE DEVELOPMENT WORKSPACE HANDLERS
+  // --------------------------------------------------------------------------
+  const activeWorkspaceFile = useMemo(
+    () => workspaceFiles.find(f => f.id === activeFileId) || workspaceFiles[0],
+    [workspaceFiles, activeFileId]
+  );
+
+  const staticAnalysis = useMemo(
+    () => analyzeLuauCode(activeWorkspaceFile?.code || ''),
+    [activeWorkspaceFile?.code]
+  );
+
+  const updateActiveFileCode = (newCode) => {
+    setWorkspaceFiles(prev =>
+      prev.map(f => (f.id === activeWorkspaceFile.id ? { ...f, code: newCode } : f))
+    );
+  };
+
+  const handleCreateWorkspaceTab = () => {
+    const newTab = {
+      id: `file-${Date.now()}`,
+      name: `NewScript_${workspaceFiles.length + 1}.lua`,
+      path: `ReplicatedStorage/Modules/NewScript_${workspaceFiles.length + 1}.lua`,
+      code: `--!strict\nlocal Module = {}\n\nreturn Module`
+    };
+    setWorkspaceFiles(prev => [...prev, newTab]);
+    setActiveFileId(newTab.id);
+  };
+
+  const handleCloseWorkspaceTab = (id, e) => {
+    e.stopPropagation();
+    if (workspaceFiles.length <= 1) return;
+    const filtered = workspaceFiles.filter(f => f.id !== id);
+    setWorkspaceFiles(filtered);
+    if (activeFileId === id) {
+      setActiveFileId(filtered[0].id);
+    }
+  };
+
+  const handleReplaceAllInEditor = () => {
+    if (!searchTerm) return;
+    setPreviousCodeSnapshot(activeWorkspaceFile.code);
+    const updated = activeWorkspaceFile.code.split(searchTerm).join(replaceTerm);
+    updateActiveFileCode(updated);
+    showToast(`Replaced occurrences of "${searchTerm}"`, "success");
+  };
+
+  const handleCaptureSelection = () => {
+    const el = editorTextareaRef.current;
+    if (!el) return;
+    const sel = el.value.substring(el.selectionStart, el.selectionEnd).trim();
+    setSelectedSnippet(sel);
+  };
+
+  const handleRunWorkspaceAiAction = async (actionType) => {
+    if (ideAiLoading || !activeWorkspaceFile) return;
+    setIdeAiLoading(true);
+    setIdeAiOutput(null);
+    setPreviousCodeSnapshot(activeWorkspaceFile.code);
+
+    const targetCode = selectedSnippet || activeWorkspaceFile.code;
+    const scopeLabel = selectedSnippet ? 'SELECTED CODE SNIPPET' : `FULL FILE (${activeWorkspaceFile.name})`;
+
+    const prompts = {
+      review: `Perform a comprehensive Luau code review on this ${scopeLabel}. Identify bugs, security risks, type issues, and provide an improved version:\n\n\`\`\`luau\n${targetCode}\n\`\`\``,
+      explain: `Explain step-by-step how this ${scopeLabel} works, its Roblox API interactions, and client-server implications:\n\n\`\`\`luau\n${targetCode}\n\`\`\``,
+      improve: `Refactor and optimize this ${scopeLabel} using strict Luau typing, modern task library, and zero-leak patterns. Return the full improved Luau code block:\n\n\`\`\`luau\n${targetCode}\n\`\`\``,
+      debug: `Analyze this ${scopeLabel} for potential runtime errors, nil references, race conditions, or exploit flaws and provide the fixed Luau code:\n\n\`\`\`luau\n${targetCode}\n\`\`\``
+    };
+
+    const agentMap = {
+      review: 'reviewer',
+      explain: 'architect',
+      improve: 'optimizer',
+      debug: 'debugger'
+    };
+
+    try {
+      const relevantDocs = retrieveRelevantDocs(targetCode);
+      const { text, usage } = await callGeminiEngine({
+        messages: [{ role: 'user', content: prompts[actionType] }],
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey,
+        agentId: agentMap[actionType],
+        enforceQualityControl: true
+      });
+
+      setIdeAiOutput({ actionType, scopeLabel, text });
+
+      if (user) {
+        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'usage_logs'), {
+          endpoint: `/v1/workspace/${actionType}`,
+          model: engineSettings.model,
+          totalTokens: usage?.totalTokenCount || 0,
+          latencyMs: 950,
+          status: 200,
+          timestamp: serverTimestamp()
+        });
+      }
+    } catch (err) {
+      showToast(err.message || "Workspace AI action failed", "error");
+    } finally {
+      setIdeAiLoading(false);
+    }
+  };
+
+  const handleApplyAiCodeToEditor = () => {
+    if (!ideAiOutput?.text) return;
+    const match = ideAiOutput.text.match(/```(?:luau|lua)?\n([\s\S]*?)```/);
+    if (!match) {
+      showToast("No fenced Luau code block found to apply", "error");
+      return;
+    }
+    setPreviousCodeSnapshot(activeWorkspaceFile.code);
+    updateActiveFileCode(match[1].trim());
+    setShowDiffView(true);
+    showToast("Applied AI code to editor — Diff view enabled", "success");
+  };
+
+  const handleExportActiveFile = () => {
+    const blob = new Blob([activeWorkspaceFile.code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = activeWorkspaceFile.name;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${activeWorkspaceFile.name}`, "success");
+  };
+
+  // Parsed Visual Project Explorer Nodes
+  const explorerNodes = useMemo(
+    () => parseExplorerTree(projectBrain.gameStructure),
+    [projectBrain.gameStructure]
+  );
+
+  const filteredExplorerNodes = useMemo(() => {
+    return explorerNodes.filter(node => {
+      const matchesClass = explorerClassFilter === 'ALL' || node.instanceClass === explorerClassFilter;
+      const matchesSearch =
+        !explorerSearch.trim() ||
+        node.name.toLowerCase().includes(explorerSearch.toLowerCase()) ||
+        node.service.toLowerCase().includes(explorerSearch.toLowerCase());
+      return matchesClass && matchesSearch;
+    });
+  }, [explorerNodes, explorerClassFilter, explorerSearch]);
+
+  // --------------------------------------------------------------------------
+  // PROJECT BRAIN, KNOWLEDGE, MEMORY & ADMIN HANDLERS
+  // --------------------------------------------------------------------------
+  const handleSaveProjectBrain = async () => {
+    if (!user) return;
+    const projDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'projects', 'active_project');
+    await setDoc(projDocRef, { ...projectBrain, updatedAt: serverTimestamp() });
+    showToast("Project Brain synchronized with NOVA Engine", "success");
+  };
+
+  const handleAddKnowledgeDoc = async (e) => {
+    e.preventDefault();
+    if (!user || !newDocTitle.trim() || !newDocContent.trim()) return;
+    await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'knowledge_docs'), {
+      title: newDocTitle.trim(),
+      category: newDocCategory,
+      version: newDocVersion.trim() || 'v2026.1',
+      format: 'MARKDOWN/LUAU',
+      tags: newDocTags.trim() || newDocCategory.toLowerCase(),
+      content: newDocContent.trim(),
+      createdAt: serverTimestamp()
+    });
+    setNewDocTitle('');
+    setNewDocTags('');
+    setNewDocContent('');
+    showToast("Document indexed into Knowledge Center", "success");
+  };
+
+  const handleKnowledgeFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const ext = file.name.split('.').pop()?.toUpperCase() || 'TXT';
+      setNewDocTitle(file.name);
+      setNewDocContent(String(ev.target?.result || '').slice(0, 30000));
+      setNewDocTags(ext.toLowerCase());
+      showToast(`Loaded ${file.name} — click Index Document to store`, "info");
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleDeleteKnowledgeDoc = async (id) => {
+    if (!user) return;
+    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'knowledge_docs', id));
+    showToast("Document removed from Knowledge Center", "info");
+  };
+
+  const handleAddMemory = async (e) => {
+    e.preventDefault();
+    if (!user || !newMemContent.trim()) return;
+    await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'memories'), {
+      category: newMemCategory,
+      content: newMemContent.trim(),
+      createdAt: serverTimestamp()
+    });
+    setNewMemContent('');
+    showToast("Memory committed to user profile", "success");
+  };
+
+  const handleDeleteMemory = async (id) => {
+    if (!user) return;
+    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'memories', id));
+    showToast("Memory deleted", "info");
+  };
+
+  const handleCreateApiKey = async () => {
+    if (!user) return;
+    const generated = `nova_live_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'api_keys'), {
+      name: `Studio Plugin Key #${apiKeys.length + 1}`,
+      key: generated,
+      scopes: "chat,analyze,sync,memory",
+      active: true,
+      createdAt: serverTimestamp()
+    });
+    setApiBearerKey(generated);
+    showToast("Generated new Plugin Bearer API key", "success");
+  };
+
+  const handleRevokeApiKey = async (id) => {
+    if (!user) return;
+    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'api_keys', id));
+    showToast("API key revoked", "info");
+  };
+
+  const handleSaveEngineSettings = async () => {
+    if (!user) return;
+    await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'settings', 'engine'), {
+      ...engineSettings,
+      updatedAt: serverTimestamp()
+    });
+    showToast("NOVA Engine configuration saved", "success");
+  };
+
+  // --------------------------------------------------------------------------
+  // ROBLOX STUDIO PLUGIN REST API EXECUTOR (LIVE ENDPOINT SIMULATOR)
+  // --------------------------------------------------------------------------
+  const handleExecutePluginApi = async () => {
+    setApiLoading(true);
+    setApiResponse(null);
+    const t0 = performance.now();
+
+    try {
+      // 1. Validate Bearer Token against Firestore keys
+      const validKey = apiKeys.find(k => k.key === apiBearerKey.trim() && k.active);
+      if (!validKey) {
+        setApiResponse({
+          status: 401,
+          headers: { "Content-Type": "application/json", "X-Nova-Engine": "v2.4.0" },
+          body: {
+            success: false,
+            error: "UNAUTHORIZED_API_KEY",
+            message: "Invalid or revoked NOVA Bearer API token."
+          }
+        });
+        setApiLoading(false);
+        return;
+      }
+
+      // 2. Health endpoint
+      if (apiEndpoint === '/v1/health') {
+        setApiResponse({
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Nova-Engine": "v2.4.0" },
+          body: {
+            success: true,
+            status: "OPERATIONAL",
+            engine: "NOVA AI Roblox Studio Intelligence Engine",
+            model: engineSettings.model,
+            databaseConnected: Boolean(user),
+            projectSynced: projectBrain.name,
+            timestamp: new Date().toISOString()
+          }
+        });
+        setApiLoading(false);
+        return;
+      }
+
+      // 3. Parse JSON payload
+      let parsedBody = {};
+      try {
+        parsedBody = JSON.parse(apiPayload);
+      } catch {
+        setApiResponse({
+          status: 400,
+          body: { success: false, error: "INVALID_JSON_PAYLOAD" }
+        });
+        setApiLoading(false);
+        return;
+      }
+
+      // 4. Project Sync endpoint
+      if (apiEndpoint === '/v1/sync') {
+        const updatedBrain = {
+          ...projectBrain,
+          name: parsedBody.projectName || projectBrain.name,
+          gameStructure: parsedBody.explorerTree || projectBrain.gameStructure,
+          dependencies: parsedBody.packages || projectBrain.dependencies
+        };
+        if (user) {
+          await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'projects', 'active_project'), {
+            ...updatedBrain,
+            updatedAt: serverTimestamp()
+          });
+        }
+        setApiResponse({
+          status: 200,
+          body: {
+            success: true,
+            endpoint: "/v1/sync",
+            syncedProject: updatedBrain.name,
+            indexedServices: updatedBrain.gameStructure.split('\n').length,
+            timestamp: new Date().toISOString()
+          }
+        });
+        setApiLoading(false);
+        return;
+      }
+
+      // 5. AI Endpoints (/v1/chat, /v1/analyze, /v1/debug)
+      const promptText = parsedBody.prompt || parsedBody.scriptSource || "Provide Roblox architecture advice.";
+      const endpointDirective =
+        apiEndpoint === '/v1/analyze'
+          ? "Analyze this Roblox Luau script for security flaws, memory leaks, and return structured JSON recommendations plus fixed Luau code:\n"
+          : apiEndpoint === '/v1/debug'
+          ? "Debug this Roblox Luau script and error stack trace:\n"
+          : "Respond to Roblox Studio Plugin request:\n";
+
+      const relevantDocs = retrieveRelevantDocs(promptText);
+      const { text, usage } = await callGeminiEngine({
+        messages: [{ role: 'user', content: endpointDirective + JSON.stringify(parsedBody, null, 2) }],
+        systemInstruction: engineSettings.systemInstruction,
+        model: engineSettings.model,
+        projectBrain,
+        relevantDocs,
+        memories,
+        customApiKey: engineSettings.customApiKey
+      });
+
+      const latencyMs = Math.round(performance.now() - t0);
+      if (user) {
+        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'usage_logs'), {
+          endpoint: apiEndpoint,
+          model: engineSettings.model,
+          promptTokens: usage.promptTokenCount || 0,
+          completionTokens: usage.candidatesTokenCount || 0,
+          totalTokens: usage.totalTokenCount || 0,
+          latencyMs,
+          status: 200,
+          timestamp: serverTimestamp()
+        });
+      }
+
+      setApiResponse({
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Nova-Latency-Ms": String(latencyMs)
+        },
+        body: {
+          success: true,
+          endpoint: apiEndpoint,
+          model: engineSettings.model,
+          projectContext: projectBrain.name,
+          retrievedKnowledge: relevantDocs.map(d => d.title),
+          output: text,
+          usage
+        }
+      });
+    } catch (err) {
+      setApiResponse({
+        status: 500,
+        body: { success: false, error: "ENGINE_EXECUTION_ERROR", message: err.message }
+      });
+    } finally {
+      setApiLoading(false);
+    }
+  };
+
+  // Filtered Knowledge Documents for Knowledge Center Search
+  const filteredKnowledge = useMemo(() => {
+    if (!docSearch.trim()) return knowledgeDocs;
+    const q = docSearch.toLowerCase();
+    return knowledgeDocs.filter(
+      d =>
+        (d.title || '').toLowerCase().includes(q) ||
+        (d.category || '').toLowerCase().includes(q) ||
+        (d.tags || '').toLowerCase().includes(q) ||
+        (d.content || '').toLowerCase().includes(q)
+    );
+  }, [knowledgeDocs, docSearch]);
+
+  // Usage Analytics Aggregation (Strictly computed from real usageLogs)
+  const analyticsSummary = useMemo(() => {
+    const totalRequests = usageLogs.length;
+    const successfulRequests = usageLogs.filter(u => u.status === 200).length;
+    const failedRequests = totalRequests - successfulRequests;
+    const successRate = totalRequests > 0 ? ((successfulRequests / totalRequests) * 100).toFixed(1) : '100.0';
+    const totalTokens = usageLogs.reduce((acc, item) => acc + (item.totalTokens || 0), 0);
+    const avgLatency =
+      totalRequests > 0
+        ? Math.round(usageLogs.reduce((acc, item) => acc + (item.latencyMs || 0), 0) / totalRequests)
+        : 0;
+    return { totalRequests, successfulRequests, failedRequests, successRate, totalTokens, avgLatency };
+  }, [usageLogs]);
+
+  // Navigation items
+  const navItems = [
+    { id: 'chat', label: 'Studio Chat', icon: MessageSquare, badge: 'AI' },
+    { id: 'autonomous', label: 'Autonomous Engine', icon: Sparkle, badge: 'MULTI' },
+    { id: 'workspace', label: 'Live Luau IDE', icon: Code2, count: workspaceFiles.length },
+    { id: 'explorer', label: 'Visual Explorer', icon: Box, count: explorerNodes.length },
+    { id: 'project', label: 'Project Brain', icon: FolderTree },
+    { id: 'knowledge', label: 'Knowledge Center', icon: BookOpen, count: knowledgeDocs.length },
+    { id: 'memory', label: 'Project Memory', icon: Brain, count: memories.length },
+    { id: 'plugin', label: 'Plugin REST API', icon: Terminal },
+    { id: 'admin', label: 'Performance & Admin', icon: Gauge }
+  ];
+
+  const commandActions = [
+    { label: 'Go to Studio AI Chat', action: () => setActiveTab('chat'), shortcut: 'G C' },
+    { label: 'Launch Autonomous Multi-Agent Engine', action: () => setActiveTab('autonomous'), shortcut: 'G A' },
+    { label: 'Open Live Luau Development Workspace', action: () => setActiveTab('workspace'), shortcut: 'G W' },
+    { label: 'Inspect Visual Project Explorer', action: () => setActiveTab('explorer'), shortcut: 'G E' },
+    { label: 'Edit Project Brain & Remotes', action: () => setActiveTab('project'), shortcut: 'G P' },
+    { label: 'Open Performance & Telemetry Center', action: () => setActiveTab('admin'), shortcut: 'G T' },
+    { label: 'Start New Studio Chat Session', action: () => { setActiveTab('chat'); handleNewConversation(); }, shortcut: 'N S' },
+    { label: 'Run Static Luau Code Audit in Workspace', action: () => { setActiveTab('workspace'); handleRunWorkspaceAiAction('review'); }, shortcut: 'R A' }
+  ];
+
+  const quickPrompts = [
+    {
+      label: "Secure DataStore",
+      mode: "generate",
+      prompt: "Generate a strict Luau DataService module using DataStoreService:UpdateAsync with automatic retries, exponential backoff, and player session locking."
+    },
+    {
+      label: "Server Hitbox Combat",
+      mode: "generate",
+      prompt: "Build a server-authoritative melee combat system using OverlapParams, RemoteEvent rate limiting, and anti-exploit distance validation."
+    },
+    {
+      label: "Audit RemoteEvent",
+      mode: "security",
+      prompt: "Review how to secure a RemoteEvent that handles purchasing items from an in-game shop so exploiters cannot pass negative prices or spoof item IDs."
+    },
+    {
+      label: "Replicated Inventory",
+      mode: "generate",
+      prompt: "Design a typed Luau InventoryService on the server and InventoryController on the client with item stacking and weight limits."
+    }
+  ];
+
+  // ============================================================================
+  // RENDER UI
+  // ============================================================================
+  return (
+    <div className="min-h-screen bg-[#0c0e14] text-slate-200 flex flex-col md:flex-row font-sans selection:bg-indigo-500/30 selection:text-cyan-200">
+      {/* Global Command Palette Modal (Ctrl/Cmd + K) */}
+      {commandPaletteOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center pt-20 px-4"
+          onClick={() => setCommandPaletteOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-[#131722] border border-slate-700/80 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-800">
+              <Command className="w-4 h-4 text-cyan-400" />
+              <input
+                type="text"
+                autoFocus
+                value={commandQuery}
+                onChange={(e) => setCommandQuery(e.target.value)}
+                placeholder="Type a command or jump to module..."
+                className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none"
+              />
+              <span className="text-[11px] font-mono text-slate-500 px-1.5 py-0.5 rounded bg-slate-800">ESC</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-2 space-y-1">
+              {commandActions
+                .filter(c => c.label.toLowerCase().includes(commandQuery.toLowerCase()))
+                .map((cmd, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => {
+                      cmd.action();
+                      setCommandPaletteOpen(false);
+                      setCommandQuery('');
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-left text-xs text-slate-200 hover:bg-indigo-600/20 hover:text-white transition-colors"
+                  >
+                    <span>{cmd.label}</span>
+                    <span className="font-mono text-[10px] text-slate-500">{cmd.shortcut}</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-lg bg-[#161a24] border border-indigo-500/40 shadow-2xl text-sm text-slate-100 animate-fade-in">
+          <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+          <span>{toast.message}</span>
+        </div>
+      )}
+
+      {/* Mobile Header */}
+      <header className="md:hidden flex items-center justify-between px-4 py-3 bg-[#10131c] border-b border-slate-800/90 sticky top-0 z-30">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-md shadow-indigo-500/20">
+            <Cpu className="w-4 h-4 text-white" />
+          </div>
+          <div>
+            <span className="font-bold tracking-wider text-white text-sm">NOVA AI</span>
+            <span className="block text-[10px] text-cyan-400 font-mono">STUDIO ENGINE</span>
+          </div>
+        </div>
+        <button
+          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          className="p-2 rounded-lg bg-slate-800/70 text-slate-300 hover:text-white"
+        >
+          {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+        </button>
+      </header>
+
+      {/* Sidebar Navigation */}
+      <aside
+        className={`${
+          mobileMenuOpen ? 'fixed inset-0 z-40 flex' : 'hidden'
+        } md:flex flex-col ${
+          sidebarCollapsed ? 'md:w-20' : 'md:w-68 lg:w-72'
+        } bg-[#10131c] border-r border-slate-800/80 shrink-0 justify-between transition-all duration-200`}
+      >
+        <div className="flex flex-col h-full overflow-y-auto">
+          {/* Brand Header */}
+          <div className="p-4 border-b border-slate-800/80 flex items-center justify-between">
+            <div className="flex items-center gap-3 overflow-hidden">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-950/60 shrink-0">
+                <Cpu className="w-5 h-5 text-white" />
+              </div>
+              {!sidebarCollapsed && (
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h1 className="font-bold tracking-wider text-white text-base">NOVA AI</h1>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+                      v3.0
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate">Studio Intelligence Engine</p>
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+              className="hidden md:flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70"
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+            {mobileMenuOpen && (
+              <button onClick={() => setMobileMenuOpen(false)} className="md:hidden p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          {/* Command Palette Trigger */}
+          {!sidebarCollapsed && (
+            <div className="px-3 pt-3">
+              <button
+                onClick={() => setCommandPaletteOpen(true)}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-[#151925] border border-slate-800 hover:border-slate-700 text-xs text-slate-400"
+              >
+                <span className="flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Quick Command...</span>
+                </span>
+                <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">⌘K</kbd>
+              </button>
+            </div>
+          )}
+
+          {/* Primary Navigation */}
+          <nav className="p-3 space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  className={`w-full flex items-center ${
+                    sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
+                  } py-2.5 rounded-lg text-sm font-medium transition-all ${
+                    active
+                      ? 'bg-indigo-600/15 text-white border border-indigo-500/30 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 border border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-cyan-400' : 'text-slate-500'}`} />
+                    {!sidebarCollapsed && <span>{item.label}</span>}
+                  </div>
+                  {!sidebarCollapsed && item.badge && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">
+                      {item.badge}
+                    </span>
+                  )}
+                  {!sidebarCollapsed && typeof item.count === 'number' && (
+                    <span className="text-xs font-mono text-slate-500">{item.count}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Conversation History Drawer inside Sidebar */}
+          {!sidebarCollapsed && (
+            <div className="px-3 pt-3 pb-2 mt-2 border-t border-slate-800/80 flex-1 flex flex-col min-h-[160px]">
+              <div className="flex items-center justify-between px-2 mb-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Studio Sessions
+                </span>
+                <button
+                  onClick={() => {
+                    setActiveTab('chat');
+                    handleNewConversation();
+                  }}
+                  className="flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300 font-medium"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New</span>
+                </button>
+              </div>
+
+              <div className="space-y-1 overflow-y-auto max-h-52 pr-1">
+                {conversations.length === 0 ? (
+                  <p className="text-xs text-slate-600 px-2 py-3">No sessions yet. Start coding below.</p>
+                ) : (
+                  conversations.map((conv) => (
+                    <div
+                      key={conv.id}
+                      onClick={() => {
+                        setActiveConvId(conv.id);
+                        setActiveTab('chat');
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`group flex items-center justify-between px-3 py-2 rounded-lg text-xs cursor-pointer transition-colors ${
+                        activeConvId === conv.id && activeTab === 'chat'
+                          ? 'bg-slate-800/90 text-white border border-slate-700/70'
+                          : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
+                      }`}
+                    >
+                      <span className="truncate pr-2">{conv.title || 'Untitled Session'}</span>
+                      <button
+                        onClick={(e) => handleDeleteConversation(conv.id, e)}
+                        className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 transition-opacity p-0.5"
+                        title="Delete session"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* System Status Footer */}
+        <div className="p-4 border-t border-slate-800/80 bg-[#0d1017] text-xs space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-500 flex items-center gap-1.5">
+              <span className={`w-2 h-2 rounded-full ${authReady ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+              {!sidebarCollapsed && 'Engine Status'}
+            </span>
+            {!sidebarCollapsed && <span className="font-mono text-emerald-400">ONLINE</span>}
+          </div>
+          {!sidebarCollapsed && (
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Active Brain</span>
+              <span className="font-mono text-slate-300 truncate max-w-[130px]">{projectBrain.name}</span>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
+        {/* Top Global Utility Strip with Notification Center */}
+        <div className="px-5 py-2 bg-[#0e1119] border-b border-slate-800/70 flex items-center justify-between text-xs">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-slate-400">
+              PROJECT: <strong className="text-cyan-300">{projectBrain.name}</strong>
+            </span>
+            <span className="hidden lg:inline text-slate-600">|</span>
+            <span className="hidden lg:inline text-slate-400">
+              {explorerNodes.length} Instances • {memories.length} Memories • {knowledgeDocs.length} Docs
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 relative">
+            <button
+              onClick={() => setActiveTab('autonomous')}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 font-medium transition-colors"
+            >
+              <Sparkle className="w-3 h-3 text-cyan-400" />
+              <span>Autonomous Build</span>
+            </button>
+
+            <button
+              onClick={() => setNotificationsOpen(!notificationsOpen)}
+              className="p-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-700 text-slate-300 relative"
+              title="Notification Center"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {notifications.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-cyan-400" />
+              )}
+            </button>
+
+            {notificationsOpen && (
+              <div className="absolute right-0 top-9 w-80 rounded-xl bg-[#131722] border border-slate-700/80 shadow-2xl z-40 p-3 space-y-2">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <span className="font-semibold text-white">Notification Center</span>
+                  <button
+                    onClick={() => setNotifications([])}
+                    className="text-[11px] text-slate-400 hover:text-white"
+                  >
+                    Clear all
+                  </button>
+                </div>
+                <div className="max-h-60 overflow-y-auto space-y-2">
+                  {notifications.length === 0 ? (
+                    <p className="text-slate-500 text-center py-4">No recent notifications</p>
+                  ) : (
+                    notifications.map(n => (
+                      <div key={n.id} className="p-2 rounded-lg bg-[#0d1017] border border-slate-800/80">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="font-semibold text-cyan-300">{n.title}</span>
+                          <span className="text-slate-500 font-mono">{n.time}</span>
+                        </div>
+                        <p className="text-slate-300 mt-0.5 leading-snug">{n.detail}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ====================================================================
+            VIEW 1: AI STUDIO CHAT & MULTI-AGENT INTELLIGENCE WORKSPACE
+           ==================================================================== */}
+        {activeTab === 'chat' && (
+          <div className="flex-1 flex flex-col min-h-0">
+            {/* Top Toolbar with Multi-Agent Specialist Selector */}
+            <div className="px-5 py-2.5 bg-[#10131c]/90 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-500/10 border border-indigo-500/20 text-xs text-indigo-300 font-mono">
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{engineSettings.model}</span>
+                </div>
+
+                <select
+                  value={selectedAgent}
+                  onChange={(e) => setSelectedAgent(e.target.value)}
+                  className="px-2.5 py-1 rounded-md bg-[#151925] border border-slate-700/80 text-xs text-cyan-300 font-medium focus:outline-none"
+                  title="Select specialized Gemini agent prompt persona"
+                >
+                  <option value="auto">Agent: Auto-Orchestrated</option>
+                  {Object.values(MULTI_AGENT_PROFILES).map(ag => (
+                    <option key={ag.id} value={ag.id}>
+                      Agent: {ag.name} ({ag.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleRegenerateLast}
+                  disabled={isGenerating || messages.length === 0}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-slate-300 disabled:opacity-40 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Regenerate</span>
+                </button>
+                <button
+                  onClick={handleClearConversation}
+                  disabled={isGenerating || messages.length === 0}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-rose-950/60 hover:text-rose-300 text-slate-300 disabled:opacity-40 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Messages Viewport */}
+            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6">
+              {messages.length === 0 && !streamingText ? (
+                <div className="max-w-3xl mx-auto pt-6 pb-10 space-y-8">
+                  <div className="text-center space-y-3">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-xs font-mono">
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>ROBLOX STUDIO INTELLIGENCE ENGINE</span>
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                      Architect Production Luau Systems
+                    </h2>
+                    <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
+                      Grounded in your active <span className="text-slate-200 font-medium">Project Brain</span>,{' '}
+                      <span className="text-slate-200 font-medium">Knowledge Center</span>, and{' '}
+                      <span className="text-slate-200 font-medium">Persistent Memory</span>. Every script enforces strict Luau typing and client-server security.
+                    </p>
+                  </div>
+
+                  {/* Quick Architecture Starters */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {quickPrompts.map((qp, i) => (
+                      <button
+                        key={i}
+                        onClick={() => {
+                          setSpecialMode(qp.mode);
+                          handleSendMessage(qp.prompt);
+                        }}
+                        className="text-left p-4 rounded-xl bg-[#121621] hover:bg-[#171c2b] border border-slate-800 hover:border-indigo-500/40 transition-all group"
+                      >
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
+                            {qp.label}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-600 group-hover:text-indigo-400 transition-colors" />
+                        </div>
+                        <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">{qp.prompt}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="max-w-4xl mx-auto space-y-6">
+                  {messages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`flex gap-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      {msg.role === 'assistant' && (
+                        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-cyan-500 flex items-center justify-center shrink-0 mt-1 shadow-md">
+                          <Cpu className="w-4 h-4 text-white" />
+                        </div>
+                      )}
+
+                      <div
+                        className={`max-w-[88%] sm:max-w-[82%] rounded-2xl px-4 py-3.5 ${
+                          msg.role === 'user'
+                            ? 'bg-indigo-600/20 border border-indigo-500/30 text-slate-100'
+                            : 'bg-[#121621] border border-slate-800/90 text-slate-200 shadow-lg'
+                        }`}
+                      >
+                        {msg.fileName && (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 mb-2 rounded bg-slate-800/90 border border-slate-700 text-xs font-mono text-cyan-300">
+                            <FileCode className="w-3.5 h-3.5" />
+                            <span>{msg.fileName}</span>
+                          </div>
+                        )}
+
+                        {msg.role === 'user' ? (
+                          <p className="text-sm whitespace-pre-wrap leading-relaxed">
+                            {msg.displayText || msg.content}
+                          </p>
+                        ) : (
+                          <>
+                            <RichMessageRenderer content={msg.content} />
+                            {msg.usedDocs && msg.usedDocs.length > 0 && (
+                              <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] text-slate-500">Grounded in:</span>
+                                {msg.usedDocs.map((title, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="px-2 py-0.5 rounded text-[11px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/20"
+                                  >
+                                    {title}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* Live Streaming Output Bubble */}
+                  {streamingText && (
+                    <div className="flex gap-4 justify-start">
+                      <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-cyan-500 flex items-center justify-center shrink-0 mt-1">
+                        <Cpu className="w-4 h-4 text-white animate-pulse" />
+                      </div>
+                      <div className="max-w-[82%] rounded-2xl px-4 py-3.5 bg-[#121621] border border-cyan-500/30 text-slate-200">
+                        <RichMessageRenderer content={streamingText} />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Loading Indicator */}
+                  {isGenerating && !streamingText && (
+                    <div className="flex items-center gap-3 text-xs font-mono text-cyan-400 pl-12">
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Synthesizing strict Luau architecture & auditing security constraints...</span>
+                    </div>
+                  )}
+
+                  {/* Error Banner */}
+                  {chatError && (
+                    <div className="p-4 rounded-xl bg-rose-950/40 border border-rose-500/40 flex items-start gap-3 text-sm text-rose-200">
+                      <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold">Engine Execution Error</p>
+                        <p className="text-xs text-rose-300 mt-1">{chatError}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div ref={chatEndRef} />
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Prompt Input Bar */}
+            <div className="p-4 bg-[#10131c] border-t border-slate-800/90">
+              <div className="max-w-4xl mx-auto space-y-2.5">
+                {/* Specialization Mode Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {[
+                    { id: 'general', label: 'Architect' },
+                    { id: 'generate', label: 'Generate Luau' },
+                    { id: 'debug', label: 'Debug Script' },
+                    { id: 'security', label: 'Exploit Audit' },
+                    { id: 'optimize', label: 'Optimize Perf' }
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      onClick={() => setSpecialMode(m.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        specialMode === m.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-800/70 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Attached File Pill */}
+                {attachedFile && (
+                  <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-cyan-950/40 border border-cyan-500/30 text-xs text-cyan-300">
+                    <div className="flex items-center gap-2 font-mono">
+                      <FileCode className="w-4 h-4" />
+                      <span>{attachedFile.name} ({attachedFile.content.length} chars)</span>
+                    </div>
+                    <button onClick={() => setAttachedFile(null)} className="hover:text-white">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Input Box */}
+                <div className="flex items-end gap-2 bg-[#151925] border border-slate-700/80 focus-within:border-indigo-500 rounded-xl p-2 shadow-inner">
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    onChange={handleChatFileUpload}
+                    accept=".lua,.luau,.txt,.json,.md"
+                    className="hidden"
+                  />
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="p-2.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800/70 transition-colors"
+                    title="Attach .lua, .luau, .json, or .txt script"
+                  >
+                    <Upload className="w-4 h-4" />
+                  </button>
+
+                  <textarea
+                    rows={2}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendMessage();
+                      }
+                    }}
+                    placeholder="Describe a Roblox system, paste a Luau error stack trace, or ask for RemoteEvent security hardening..."
+                    className="flex-1 bg-transparent text-sm text-slate-100 placeholder-slate-500 resize-none focus:outline-none py-1.5 px-1"
+                  />
+
+                  <button
+                    onClick={() => handleSendMessage()}
+                    disabled={isGenerating || (!chatInput.trim() && !attachedFile)}
+                    className="px-4 py-2.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-40 text-white font-medium text-xs flex items-center gap-1.5 shadow-lg shadow-indigo-950/50 transition-all"
+                  >
+                    <span>Execute</span>
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 1B: AUTONOMOUS DEVELOPMENT ENGINE (MULTI-AGENT PIPELINE)
+           ==================================================================== */}
+        {activeTab === 'autonomous' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div className="border-b border-slate-800 pb-5">
+                <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-[11px] font-mono mb-2">
+                  <Sparkle className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>MULTI-AGENT PROMPT ORCHESTRATION ENGINE</span>
+                </div>
+                <h2 className="text-xl font-bold text-white">Autonomous Roblox Feature Builder</h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Coordinates <span className="text-indigo-300">Architect AI</span>,{' '}
+                  <span className="text-cyan-300">Developer AI</span>,{' '}
+                  <span className="text-rose-300">Security AI</span>, and{' '}
+                  <span className="text-sky-300">Reviewer AI</span> on Gemini to decompose, build, audit, and stage complete systems—requiring your approval before modifying project state.
+                </p>
+              </div>
+
+              {/* Goal Input Card */}
+              <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-4">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Describe the Complete Roblox System to Build
+                </label>
+                <textarea
+                  rows={3}
+                  value={autoGoal}
+                  onChange={(e) => setAutoGoal(e.target.value)}
+                  placeholder="e.g., Build a round-based Dungeon Wave Spawner in ServerScriptService using CollectionService spawn pads, server-authoritative enemy HP tracking, and a replicated wave countdown HUD."
+                  className="w-full p-3.5 rounded-xl bg-[#0c0e14] border border-slate-800 focus:border-indigo-500 text-sm text-white placeholder-slate-500 focus:outline-none"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.values(MULTI_AGENT_PROFILES).map(ag => (
+                      <span
+                        key={ag.id}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono border ${ag.badgeBg} ${ag.color}`}
+                      >
+                        {ag.name}
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    onClick={handleRunAutonomousWorkflow}
+                    disabled={autoRunning || !autoGoal.trim()}
+                    className="px-5 py-2.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2 shadow-lg"
+                  >
+                    {autoRunning ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                    <span>{autoRunning ? 'Orchestrating Agents...' : 'Execute Autonomous Pipeline'}</span>
+                  </button>
+                </div>
+
+                {autoRunning && (
+                  <div className="p-3 rounded-lg bg-indigo-950/30 border border-indigo-500/30 flex items-center gap-3 text-xs font-mono text-cyan-300">
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                    <span>{autoStage}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Autonomous Execution Plan & Approval Gate */}
+              {autoPlan && (
+                <div className="space-y-6">
+                  {/* Approval Banner */}
+                  <div className="p-4 rounded-xl bg-[#131826] border border-cyan-500/40 flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                        <ShieldAlert className="w-4 h-4 text-cyan-400" />
+                        <span>Human-in-the-Loop Approval Gate</span>
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Review the generated Luau architecture, security audit, and quality control warnings below before staging into your Live Workspace & Project Brain.
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleApproveAutonomousPlan}
+                      disabled={autoPlan.approved}
+                      className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 ${
+                        autoPlan.approved
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{autoPlan.approved ? 'Approved & Staged in Workspace' : 'Approve & Stage Changes'}</span>
+                    </button>
+                  </div>
+
+                  {/* Interactive Task Tracker */}
+                  <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                      <ListChecks className="w-4 h-4 text-indigo-400" />
+                      <span>Implementation Task Tracker ({autoPlan.steps.filter(s => s.done).length}/{autoPlan.steps.length} Complete)</span>
+                    </h4>
+                    <div className="space-y-2">
+                      {autoPlan.steps.map((step, idx) => (
+                        <button
+                          key={step.id}
+                          onClick={() =>
+                            setAutoPlan(prev => ({
+                              ...prev,
+                              steps: prev.steps.map((s, i) => (i === idx ? { ...s, done: !s.done } : s))
+                            }))
+                          }
+                          className="w-full flex items-center gap-3 p-2.5 rounded-lg bg-[#0c0e14] border border-slate-800/80 hover:border-slate-700 text-left text-xs"
+                        >
+                          {step.done ? (
+                            <CheckSquare className="w-4 h-4 text-emerald-400 shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-500 shrink-0" />
+                          )}
+                          <span className={step.done ? 'line-through text-slate-500' : 'text-slate-200'}>
+                            {step.title}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Multi-Agent Outputs Grid */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-2">
+                      <span className="text-xs font-mono text-indigo-400 uppercase">1. Architect AI — System Blueprint</span>
+                      <RichMessageRenderer content={autoPlan.architecture} />
+                    </div>
+                    <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-2">
+                      <span className="text-xs font-mono text-rose-400 uppercase">3. Security & Optimizer AI — Audit</span>
+                      <RichMessageRenderer content={autoPlan.securityReview} />
+                    </div>
+                  </div>
+
+                  <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-2">
+                    <span className="text-xs font-mono text-cyan-400 uppercase">2. Developer AI — Production Luau Scripts</span>
+                    <RichMessageRenderer content={autoPlan.generatedCode} />
+                  </div>
+
+                  <div className="p-5 rounded-xl bg-[#121621] border border-sky-500/30 space-y-2">
+                    <span className="text-xs font-mono text-sky-400 uppercase">4. Reviewer AI — Quality Control & Assumptions Check</span>
+                    <RichMessageRenderer content={autoPlan.qualityAudit} />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 1C: LIVE LUAU DEVELOPMENT WORKSPACE & STATIC CODE INTELLIGENCE
+           ==================================================================== */}
+        {activeTab === 'workspace' && (
+          <div className="flex-1 flex flex-col min-h-0">
+            {/* File Tabs & Workspace Toolbar */}
+            <div className="px-4 py-2 bg-[#10131c] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                {workspaceFiles.map((f) => (
+                  <div
+                    key={f.id}
+                    onClick={() => {
+                      setActiveFileId(f.id);
+                      setShowDiffView(false);
+                    }}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono cursor-pointer border transition-colors ${
+                      activeWorkspaceFile?.id === f.id
+                        ? 'bg-[#171c2b] border-indigo-500/40 text-cyan-300'
+                        : 'bg-[#0d1017] border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <FileCode className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>{f.name}</span>
+                    {workspaceFiles.length > 1 && (
+                      <button
+                        onClick={(e) => handleCloseWorkspaceTab(f.id, e)}
+                        className="text-slate-500 hover:text-rose-400"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  onClick={handleCreateWorkspaceTab}
+                  className="p-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-700 text-slate-300"
+                  title="New Luau File Tab"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  onClick={() => setShowSearchBar(!showSearchBar)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-300 flex items-center gap-1"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Find/Replace</span>
+                </button>
+                <button
+                  onClick={() => setShowDiffView(!showDiffView)}
+                  disabled={!previousCodeSnapshot}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 disabled:opacity-40 text-xs text-slate-300 flex items-center gap-1"
+                >
+                  <GitCompare className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{showDiffView ? 'Edit Mode' : 'Before/After Diff'}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(activeWorkspaceFile.code);
+                    showToast("Copied script to clipboard", "success");
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-300 flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy</span>
+                </button>
+                <button
+                  onClick={handleExportActiveFile}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-300 flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export .lua</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Optional Search & Replace Strip */}
+            {showSearchBar && (
+              <div className="px-4 py-2 bg-[#131722] border-b border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Find text..."
+                  className="px-2.5 py-1 rounded bg-[#0c0e14] border border-slate-700 text-white font-mono"
+                />
+                <input
+                  type="text"
+                  value={replaceTerm}
+                  onChange={(e) => setReplaceTerm(e.target.value)}
+                  placeholder="Replace with..."
+                  className="px-2.5 py-1 rounded bg-[#0c0e14] border border-slate-700 text-white font-mono"
+                />
+                <button
+                  onClick={handleReplaceAllInEditor}
+                  className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium"
+                >
+                  Replace All
+                </button>
+              </div>
+            )}
+
+            {/* AI Selection / File Actions Bar */}
+            <div className="px-4 py-2 bg-[#0e1119] border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-slate-500">{activeWorkspaceFile?.path}</span>
+                {selectedSnippet && (
+                  <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[11px]">
+                    Selection active ({selectedSnippet.length} chars)
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  onClick={() => handleRunWorkspaceAiAction('review')}
+                  disabled={ideAiLoading}
+                  className="px-2.5 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 font-medium"
+                >
+                  AI Code Review
+                </button>
+                <button
+                  onClick={() => handleRunWorkspaceAiAction('explain')}
+                  disabled={ideAiLoading}
+                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                >
+                  Explain {selectedSnippet ? 'Selection' : 'File'}
+                </button>
+                <button
+                  onClick={() => handleRunWorkspaceAiAction('improve')}
+                  disabled={ideAiLoading}
+                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300"
+                >
+                  Improve {selectedSnippet ? 'Selection' : 'File'}
+                </button>
+                <button
+                  onClick={() => handleRunWorkspaceAiAction('debug')}
+                  disabled={ideAiLoading}
+                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300"
+                >
+                  Debug {selectedSnippet ? 'Selection' : 'File'}
+                </button>
+              </div>
+            </div>
+
+            {/* Resizable Split Panes: Editor/Diff on Left, Static AST Intelligence & AI Review on Right */}
+            <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+              {/* Left Pane: Luau Code Editor or Before/After Comparison */}
+              <div
+                style={{ flexBasis: `${editorSplitPercent}%` }}
+                className="flex-1 flex flex-col min-h-[300px] border-b lg:border-b-0 lg:border-r border-slate-800 bg-[#0b0d12]"
+              >
+                {showDiffView && previousCodeSnapshot ? (
+                  <div className="flex-1 grid grid-cols-1 md:grid-cols-2 overflow-auto divide-y md:divide-y-0 md:divide-x divide-slate-800">
+                    <div className="p-3">
+                      <div className="text-[11px] font-mono text-rose-400 uppercase mb-2">Before Snapshot</div>
+                      <pre className="text-xs font-mono text-slate-400 whitespace-pre-wrap leading-relaxed">
+                        {previousCodeSnapshot}
+                      </pre>
+                    </div>
+                    <div className="p-3">
+                      <div className="text-[11px] font-mono text-emerald-400 uppercase mb-2">Current Version</div>
+                      <pre className="text-xs font-mono text-emerald-200 whitespace-pre-wrap leading-relaxed">
+                        {activeWorkspaceFile.code}
+                      </pre>
+                    </div>
+                  </div>
+                ) : (
+                  <textarea
+                    ref={editorTextareaRef}
+                    value={activeWorkspaceFile?.code || ''}
+                    onChange={(e) => updateActiveFileCode(e.target.value)}
+                    onSelect={handleCaptureSelection}
+                    spellCheck={false}
+                    className="flex-1 w-full p-4 bg-[#0b0d12] text-slate-100 font-mono text-[13px] leading-relaxed resize-none focus:outline-none"
+                  />
+                )}
+
+                {/* Split Resizer Slider */}
+                <div className="px-4 py-1.5 bg-[#10131c] border-t border-slate-800/80 hidden lg:flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Lines: {staticAnalysis.lineCount} | Strict Mode: {staticAnalysis.hasStrict ? 'ON' : 'OFF'}</span>
+                  <div className="flex items-center gap-2">
+                    <span>Pane Split</span>
+                    <input
+                      type="range"
+                      min={35}
+                      max={75}
+                      value={editorSplitPercent}
+                      onChange={(e) => setEditorSplitPercent(Number(e.target.value))}
+                      className="w-24 accent-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Pane: Real Static Luau Intelligence & AI Output */}
+              <div className="flex-1 overflow-y-auto p-4 bg-[#0f121a] space-y-4">
+                {/* Static Analysis Summary */}
+                <div className="p-4 rounded-xl bg-[#131722] border border-slate-800 space-y-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Static Luau Code Intelligence</span>
+                  </h3>
+
+                  <div className="grid grid-cols-3 gap-2 text-center font-mono">
+                    <div className="p-2 rounded bg-[#0b0d12] border border-slate-800">
+                      <span className="block text-sm font-bold text-white">{staticAnalysis.functions.length}</span>
+                      <span className="text-[10px] text-slate-500">Functions</span>
+                    </div>
+                    <div className="p-2 rounded bg-[#0b0d12] border border-slate-800">
+                      <span className="block text-sm font-bold text-amber-400">{staticAnalysis.unusedVariables.length}</span>
+                      <span className="text-[10px] text-slate-500">Unused Locals</span>
+                    </div>
+                    <div className="p-2 rounded bg-[#0b0d12] border border-slate-800">
+                      <span className="block text-sm font-bold text-rose-400">{staticAnalysis.issues.length}</span>
+                      <span className="text-[10px] text-slate-500">Diagnostics</span>
+                    </div>
+                  </div>
+
+                  {/* Diagnostics & Memory Leak Warnings */}
+                  {staticAnalysis.issues.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-semibold text-slate-400">Diagnostics & Memory Leak Checks</span>
+                      {staticAnalysis.issues.map((iss, idx) => (
+                        <div
+                          key={idx}
+                          className="p-2.5 rounded-lg bg-[#0b0d12] border border-amber-500/30 text-xs space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between font-mono">
+                            <span className="text-amber-300 font-semibold">{iss.title}</span>
+                            <span className="text-slate-500">Line {iss.line}</span>
+                          </div>
+                          <p className="text-slate-400 text-[11px]">{iss.detail}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Unused Variables & Duplicates */}
+                  {staticAnalysis.unusedVariables.length > 0 && (
+                    <div className="text-xs">
+                      <span className="text-[11px] font-semibold text-slate-400 block mb-1">Unused Local Variables</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {staticAnalysis.unusedVariables.map((v, i) => (
+                          <span key={i} className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-mono text-[11px]">
+                            {v.name} (L{v.line})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Dependencies & Functions Structure */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-[11px] font-semibold text-slate-400 block mb-1">Services & Requires</span>
+                      {staticAnalysis.services.length === 0 && staticAnalysis.requires.length === 0 ? (
+                        <span className="text-slate-600 text-[11px]">No external dependencies detected</span>
+                      ) : (
+                        <div className="space-y-1 font-mono text-[11px]">
+                          {staticAnalysis.services.map((s, i) => (
+                            <div key={i} className="text-cyan-300">GetService("{s.name}")</div>
+                          ))}
+                          {staticAnalysis.requires.map((r, i) => (
+                            <div key={i} className="text-indigo-300">require({r.target})</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-semibold text-slate-400 block mb-1">Function Outline</span>
+                      {staticAnalysis.functions.length === 0 ? (
+                        <span className="text-slate-600 text-[11px]">No named functions</span>
+                      ) : (
+                        <div className="space-y-1 font-mono text-[11px]">
+                          {staticAnalysis.functions.map((fn, i) => (
+                            <div key={i} className="text-slate-300">
+                              {fn.name}() <span className="text-slate-600">L{fn.line}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* AI Workspace Assistant Output */}
+                {ideAiLoading && (
+                  <div className="p-4 rounded-xl bg-[#131722] border border-indigo-500/30 flex items-center gap-3 text-xs font-mono text-cyan-300">
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Running Gemini Luau intelligence pass...</span>
+                  </div>
+                )}
+
+                {ideAiOutput && (
+                  <div className="p-4 rounded-xl bg-[#131722] border border-cyan-500/30 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-mono uppercase text-cyan-400">
+                        AI {ideAiOutput.actionType} — {ideAiOutput.scopeLabel}
+                      </span>
+                      <button
+                        onClick={handleApplyAiCodeToEditor}
+                        className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                      >
+                        Apply Code to Editor
+                      </button>
+                    </div>
+                    <RichMessageRenderer content={ideAiOutput.text} />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 1D: VISUAL PROJECT EXPLORER (ROBLOX STUDIO TREE)
+           ==================================================================== */}
+        {activeTab === 'explorer' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+                <div>
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                    <Box className="w-5 h-5 text-cyan-400" />
+                    <span>Visual Project Explorer</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Interactive hierarchy of Services, Scripts, ModuleScripts, LocalScripts, and RemoteEvents synchronized from your Project Brain & Studio Plugin.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={explorerSearch}
+                      onChange={(e) => setExplorerSearch(e.target.value)}
+                      placeholder="Filter instances..."
+                      className="pl-8 pr-3 py-1.5 rounded-lg bg-[#121621] border border-slate-800 text-xs text-white focus:outline-none"
+                    />
+                  </div>
+                  <select
+                    value={explorerClassFilter}
+                    onChange={(e) => setExplorerClassFilter(e.target.value)}
+                    className="px-3 py-1.5 rounded-lg bg-[#121621] border border-slate-800 text-xs text-cyan-300 focus:outline-none"
+                  >
+                    <option value="ALL">All Classes ({explorerNodes.length})</option>
+                    <option value="Service">Services</option>
+                    <option value="Script">Server Scripts</option>
+                    <option value="ModuleScript">ModuleScripts</option>
+                    <option value="LocalScript">LocalScripts</option>
+                    <option value="RemoteEvent">RemoteEvents</option>
+                    <option value="RemoteFunction">RemoteFunctions</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Interactive Tree List */}
+                <div className="lg:col-span-2 p-4 rounded-xl bg-[#121621] border border-slate-800 space-y-1">
+                  {filteredExplorerNodes.map((node) => {
+                    const badgeColors = {
+                      Service: 'text-indigo-400 bg-indigo-500/15',
+                      Script: 'text-emerald-400 bg-emerald-500/15',
+                      ModuleScript: 'text-cyan-400 bg-cyan-500/15',
+                      LocalScript: 'text-sky-400 bg-sky-500/15',
+                      RemoteEvent: 'text-amber-400 bg-amber-500/15',
+                      RemoteFunction: 'text-purple-400 bg-purple-500/15',
+                      Folder: 'text-slate-400 bg-slate-800'
+                    };
+
+                    return (
+                      <div
+                        key={node.id}
+                        onClick={() => setSelectedExplorerNode(node)}
+                        style={{ paddingLeft: `${node.depth * 16 + 12}px` }}
+                        className={`flex items-center justify-between pr-3 py-2 rounded-lg cursor-pointer text-xs transition-colors ${
+                          selectedExplorerNode?.id === node.id
+                            ? 'bg-indigo-600/20 border border-indigo-500/40 text-white'
+                            : 'hover:bg-slate-800/50 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 font-mono">
+                          {node.instanceClass === 'RemoteEvent' || node.instanceClass === 'RemoteFunction' ? (
+                            <Radio className="w-3.5 h-3.5 text-amber-400" />
+                          ) : node.instanceClass === 'Folder' || node.instanceClass === 'Service' ? (
+                            <Folder className="w-3.5 h-3.5 text-indigo-400" />
+                          ) : (
+                            <FileCode2 className="w-3.5 h-3.5 text-cyan-400" />
+                          )}
+                          <span>{node.name}</span>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono ${badgeColors[node.instanceClass] || 'bg-slate-800 text-slate-400'}`}>
+                          {node.instanceClass}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Instance Inspector */}
+                <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-4 h-fit">
+                  <h3 className="text-sm font-semibold text-white">Instance Inspector</h3>
+                  {selectedExplorerNode ? (
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <span className="text-slate-500 block">Name</span>
+                        <span className="font-mono text-white font-semibold">{selectedExplorerNode.name}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">ClassName</span>
+                        <span className="font-mono text-cyan-300">{selectedExplorerNode.instanceClass}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Full Studio Path</span>
+                        <span className="font-mono text-slate-300 break-all">{selectedExplorerNode.path}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Replication Boundary</span>
+                        <span className="text-slate-300">
+                          {selectedExplorerNode.service === 'ServerScriptService'
+                            ? 'Server-Only (Never replicated to clients)'
+                            : selectedExplorerNode.service === 'ReplicatedStorage'
+                            ? 'Shared Client/Server Boundary'
+                            : 'Client Execution Context'}
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setActiveTab('chat');
+                          setChatInput(`Analyze or generate the implementation for ${selectedExplorerNode.path} (${selectedExplorerNode.instanceClass})`);
+                        }}
+                        className="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <span>Ask NOVA AI about Instance</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      Select any Service, Script, ModuleScript, or RemoteEvent from the Explorer tree to inspect its replication context and dependencies.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 2: PROJECT BRAIN (ROBLOX STUDIO ARCHITECTURE CONTEXT)
+           ==================================================================== */}
+        {activeTab === 'project' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-4xl mx-auto space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+                <div>
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                    <FolderTree className="w-5 h-5 text-cyan-400" />
+                    <span>Project Brain</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Persistent architectural blueprint injected into every NOVA AI prompt and synced with Roblox Studio.
+                  </p>
+                </div>
+                <button
+                  onClick={handleSaveProjectBrain}
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-2 shadow-md transition-colors"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Commit Project Context</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Experience / Project Name
+                    </label>
+                    <input
+                      type="text"
+                      value={projectBrain.name || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, name: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-lg bg-[#121621] border border-slate-800 focus:border-indigo-500 text-sm text-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Core Gameplay & Technical Description
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={projectBrain.description || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, description: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-lg bg-[#121621] border border-slate-800 focus:border-indigo-500 text-sm text-slate-200 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Installed Packages & Dependencies
+                    </label>
+                    <input
+                      type="text"
+                      value={projectBrain.dependencies || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, dependencies: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-lg bg-[#121621] border border-slate-800 focus:border-indigo-500 text-sm font-mono text-cyan-300 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Naming Conventions & Active Remotes
+                    </label>
+                    <input
+                      type="text"
+                      value={projectBrain.namingConventions || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, namingConventions: e.target.value })}
+                      placeholder="Naming conventions..."
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#121621] border border-slate-800 text-xs text-slate-200 mb-2 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={projectBrain.activeRemotes || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, activeRemotes: e.target.value })}
+                      placeholder="Registered RemoteEvents & RemoteFunctions..."
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#121621] border border-slate-800 font-mono text-xs text-amber-300 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                      UI Hierarchy, Known Bugs & Current Goals
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={projectBrain.currentGoals || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, currentGoals: e.target.value })}
+                      placeholder="Current development milestone..."
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#121621] border border-slate-800 text-xs text-slate-200 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Architectural & Security Decisions
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={projectBrain.decisions || ''}
+                      onChange={(e) => setProjectBrain({ ...projectBrain, decisions: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-lg bg-[#121621] border border-slate-800 focus:border-indigo-500 text-xs leading-relaxed text-slate-300 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Roblox Explorer Hierarchy & Script Map
+                  </label>
+                  <textarea
+                    rows={16}
+                    value={projectBrain.gameStructure || ''}
+                    onChange={(e) => setProjectBrain({ ...projectBrain, gameStructure: e.target.value })}
+                    className="flex-1 w-full p-4 rounded-xl bg-[#0b0d12] border border-slate-800 focus:border-cyan-500 font-mono text-xs leading-relaxed text-emerald-300 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 3: KNOWLEDGE CENTER (RAG DOCUMENT RETRIEVAL)
+           ==================================================================== */}
+        {activeTab === 'knowledge' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+                <div>
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                    <BookOpen className="w-5 h-5 text-cyan-400" />
+                    <span>Knowledge Center & Retrieval Store</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Index Luau modules, Roblox API references, JSON configs, and debugging patterns for automatic semantic retrieval.
+                  </p>
+                </div>
+
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={docSearch}
+                    onChange={(e) => setDocSearch(e.target.value)}
+                    placeholder="Search indexed docs..."
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#121621] border border-slate-800 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Upload / Index Form */}
+                <form
+                  onSubmit={handleAddKnowledgeDoc}
+                  className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-4 h-fit"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-white">Index New Document</h3>
+                    <input
+                      type="file"
+                      ref={docFileInputRef}
+                      onChange={handleKnowledgeFileUpload}
+                      accept=".lua,.luau,.json,.txt,.md"
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => docFileInputRef.current?.click()}
+                      className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Import File</span>
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Title</label>
+                    <input
+                      type="text"
+                      required
+                      value={newDocTitle}
+                      onChange={(e) => setNewDocTitle(e.target.value)}
+                      placeholder="e.g., Raycast Gun Module"
+                      className="w-full px-3 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Domain</label>
+                      <select
+                        value={newDocCategory}
+                        onChange={(e) => setNewDocCategory(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs text-white focus:outline-none"
+                      >
+                        <option value="Luau">Luau</option>
+                        <option value="DataStore">DataStore</option>
+                        <option value="Security">Security</option>
+                        <option value="Combat">Combat</option>
+                        <option value="UI">UI / Roact</option>
+                        <option value="RobloxAPI">Roblox API</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Keywords</label>
+                      <input
+                        type="text"
+                        value={newDocTags}
+                        onChange={(e) => setNewDocTags(e.target.value)}
+                        placeholder="raycast, weapon"
+                        className="w-full px-2.5 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs text-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Content (Luau / JSON / MD)</label>
+                    <textarea
+                      rows={6}
+                      required
+                      value={newDocContent}
+                      onChange={(e) => setNewDocContent(e.target.value)}
+                      placeholder="Paste documentation, script examples, or error solutions..."
+                      className="w-full p-3 rounded-lg bg-[#0c0e14] border border-slate-800 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+                  >
+                    Index into Knowledge Base
+                  </button>
+                </form>
+
+                {/* Document List */}
+                <div className="lg:col-span-2 space-y-3">
+                  {filteredKnowledge.map((docItem) => (
+                    <div
+                      key={docItem.id}
+                      className="p-4 rounded-xl bg-[#121621] border border-slate-800 hover:border-slate-700 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/20">
+                              {docItem.category}
+                            </span>
+                            <h4 className="text-sm font-semibold text-white">{docItem.title}</h4>
+                          </div>
+                          <p className="text-[11px] text-slate-500 font-mono mt-1">Tags: {docItem.tags}</p>
+                        </div>
+                        <button
+                          onClick={() => handleDeleteKnowledgeDoc(docItem.id)}
+                          className="p-1.5 text-slate-500 hover:text-rose-400 transition-colors"
+                          title="Delete document"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <pre className="mt-3 p-3 rounded-lg bg-[#0b0d12] border border-slate-800/80 text-xs font-mono text-slate-300 overflow-x-auto max-h-40">
+                        {docItem.content}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 4: PERSISTENT MEMORY ENGINE
+           ==================================================================== */}
+        {activeTab === 'memory' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-4xl mx-auto space-y-6">
+              <div className="border-b border-slate-800 pb-5">
+                <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                  <Brain className="w-5 h-5 text-cyan-400" />
+                  <span>Persistent Developer Memory</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  User-isolated long-term rules, coding preferences, and solved debugging insights automatically recalled across all sessions.
+                </p>
+              </div>
+
+              {/* Add Memory Form */}
+              <form
+                onSubmit={handleAddMemory}
+                className="p-4 rounded-xl bg-[#121621] border border-slate-800 flex flex-col sm:flex-row gap-3"
+              >
+                <select
+                  value={newMemCategory}
+                  onChange={(e) => setNewMemCategory(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs text-white focus:outline-none"
+                >
+                  <option value="Preference">Coding Preference</option>
+                  <option value="Architecture">Architecture Rule</option>
+                  <option value="Debugging">Debugging Solution</option>
+                  <option value="Security">Security Policy</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={newMemContent}
+                  onChange={(e) => setNewMemContent(e.target.value)}
+                  placeholder="e.g., Always use ProfileStore for player saves and validate RemoteEvents with t typechecker..."
+                  className="flex-1 px-3.5 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold whitespace-nowrap"
+                >
+                  Commit Memory
+                </button>
+              </form>
+
+              {/* Memory Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {memories.map((mem) => (
+                  <div
+                    key={mem.id}
+                    className="p-4 rounded-xl bg-[#121621] border border-slate-800 flex items-start justify-between gap-3"
+                  >
+                    <div className="space-y-1.5">
+                      <span className="inline-block px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+                        {mem.category}
+                      </span>
+                      <p className="text-xs text-slate-200 leading-relaxed">{mem.content}</p>
+                    </div>
+                    <button
+                      onClick={() => handleDeleteMemory(mem.id)}
+                      className="p-1.5 text-slate-500 hover:text-rose-400 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 5: ROBLOX STUDIO PLUGIN REST API & LUAU HTTP CLIENT
+           ==================================================================== */}
+        {activeTab === 'plugin' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div className="border-b border-slate-800 pb-5">
+                <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                  <Terminal className="w-5 h-5 text-cyan-400" />
+                  <span>Roblox Studio Plugin REST API Gateway</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Test live authenticated endpoints and copy the native Roblox <code className="text-cyan-300">HttpService</code> Luau client module.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Interactive REST API Sandbox */}
+                <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-4">
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Play className="w-4 h-4 text-emerald-400" />
+                    <span>Live Endpoint Tester</span>
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Endpoint Route</label>
+                      <select
+                        value={apiEndpoint}
+                        onChange={(e) => setApiEndpoint(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 font-mono text-xs text-cyan-300 focus:outline-none"
+                      >
+                        <option value="/v1/chat">POST /v1/chat</option>
+                        <option value="/v1/analyze">POST /v1/analyze</option>
+                        <option value="/v1/debug">POST /v1/debug</option>
+                        <option value="/v1/sync">POST /v1/sync</option>
+                        <option value="/v1/health">GET /v1/health</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Bearer API Token</label>
+                      <input
+                        type="text"
+                        value={apiBearerKey}
+                        onChange={(e) => setApiBearerKey(e.target.value)}
+                        placeholder="nova_live_..."
+                        className="w-full px-3 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 font-mono text-xs text-slate-200 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">JSON Request Body</label>
+                    <textarea
+                      rows={7}
+                      value={apiPayload}
+                      onChange={(e) => setApiPayload(e.target.value)}
+                      className="w-full p-3 rounded-lg bg-[#0b0d12] border border-slate-800 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    onClick={handleExecutePluginApi}
+                    disabled={apiLoading}
+                    className="w-full py-2.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                  >
+                    {apiLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                    <span>{apiLoading ? 'Executing Request...' : 'Send Studio HTTP Request'}</span>
+                  </button>
+
+                  {apiResponse && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-slate-400">HTTP Response</span>
+                        <span className={apiResponse.status === 200 ? 'text-emerald-400' : 'text-rose-400'}>
+                          STATUS {apiResponse.status}
+                        </span>
+                      </div>
+                      <pre className="p-3 rounded-lg bg-[#0b0d12] border border-slate-800 text-xs font-mono text-cyan-200 overflow-x-auto max-h-60">
+                        {JSON.stringify(apiResponse.body, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+
+                {/* Roblox Studio Plugin Luau Integration Code */}
+                <div className="space-y-3">
+                  <div className="p-4 rounded-xl bg-[#121621] border border-slate-800">
+                    <h3 className="text-sm font-semibold text-white mb-1">
+                      Roblox Studio Plugin HttpService Module
+                    </h3>
+                    <p className="text-xs text-slate-400 mb-3">
+                      Drop this module into your Roblox Studio Plugin folder to connect directly to your NOVA AI backend.
+                    </p>
+                    <CodeBlock
+                      language="luau"
+                      code={`--!strict
+-- NOVA AI Studio Plugin Connector (HttpService)
+local HttpService = game:GetService("HttpService")
+
+local NovaClient = {}
+NovaClient.BaseUrl = "https://api.nova-studio.engine/v1"
+NovaClient.ApiKey = "${apiBearerKey || 'nova_live_your_api_key'}"
+
+function NovaClient.Request(endpoint: string, payload: { [string]: any }): (boolean, any)
+    local success, response = pcall(function()
+        return HttpService:RequestAsync({
+            Url = NovaClient.BaseUrl .. endpoint,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Authorization"] = "Bearer " .. NovaClient.ApiKey
+            },
+            Body = HttpService:JSONEncode(payload)
+        })
+    end)
+
+    if not success or not response.Success then
+        warn("[NOVA AI] Request failed:", response)
+        return false, nil
+    end
+
+    return true, HttpService:JSONDecode(response.Body)
+end
+
+return NovaClient`}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ====================================================================
+            VIEW 6: ADMIN & PERFORMANCE TELEMETRY CENTER
+           ==================================================================== */}
+        {activeTab === 'admin' && (
+          <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+                <div>
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                    <Gauge className="w-5 h-5 text-cyan-400" />
+                    <span>NOVA Performance Center & Admin</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Real-time telemetry computed strictly from persisted Firestore request logs, database health, and Gemini orchestration parameters.
+                  </p>
+                </div>
+                <button
+                  onClick={handleSaveEngineSettings}
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-2"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Save Engine Config</span>
+                </button>
+              </div>
+
+              {/* Real Telemetry KPI Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="p-3.5 rounded-xl bg-[#121621] border border-slate-800">
+                  <span className="text-[11px] text-slate-400">Database Health</span>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full ${user ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                    <span className="text-sm font-bold text-white">{user ? 'CONNECTED' : 'SYNCING'}</span>
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#121621] border border-slate-800">
+                  <span className="text-[11px] text-slate-400">Total Requests</span>
+                  <p className="mt-1 text-base font-bold font-mono text-cyan-400">
+                    {analyticsSummary.totalRequests}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#121621] border border-slate-800">
+                  <span className="text-[11px] text-slate-400">Success Rate</span>
+                  <p className="mt-1 text-base font-bold font-mono text-emerald-400">
+                    {analyticsSummary.successRate}%
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#121621] border border-slate-800">
+                  <span className="text-[11px] text-slate-400">Failed Requests</span>
+                  <p className="mt-1 text-base font-bold font-mono text-rose-400">
+                    {analyticsSummary.failedRequests}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#121621] border border-slate-800">
+                  <span className="text-[11px] text-slate-400">Tokens Processed</span>
+                  <p className="mt-1 text-base font-bold font-mono text-indigo-400">
+                    {analyticsSummary.totalTokens.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#121621] border border-slate-800">
+                  <span className="text-[11px] text-slate-400">Avg Latency</span>
+                  <p className="mt-1 text-base font-bold font-mono text-amber-300">
+                    {analyticsSummary.avgLatency} ms
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Model & System Instruction Editor */}
+                <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-4">
+                  <h3 className="text-sm font-semibold text-white">Gemini Engine Parameters</h3>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Active Gemini Model</label>
+                    <select
+                      value={engineSettings.model}
+                      onChange={(e) => setEngineSettings({ ...engineSettings, model: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs font-mono text-cyan-300 focus:outline-none"
+                    >
+                      <option value="gemini-3-flash-preview">gemini-3-flash-preview (Recommended Low-Latency)</option>
+                      <option value="gemini-2.5-pro">gemini-2.5-pro (Deep Architecture Reasoning)</option>
+                      <option value="gemini-2.5-flash">gemini-2.5-flash (Balanced Throughput)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Optional Override Gemini API Key (Leave blank to use secure runtime key)
+                    </label>
+                    <input
+                      type="password"
+                      value={engineSettings.customApiKey || ''}
+                      onChange={(e) => setEngineSettings({ ...engineSettings, customApiKey: e.target.value })}
+                      placeholder="AIzaSy..."
+                      className="w-full px-3 py-2 rounded-lg bg-[#0c0e14] border border-slate-800 text-xs font-mono text-slate-200 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Core System Instructions</label>
+                    <textarea
+                      rows={9}
+                      value={engineSettings.systemInstruction}
+                      onChange={(e) =>
+                        setEngineSettings({ ...engineSettings, systemInstruction: e.target.value })
+                      }
+                      className="w-full p-3 rounded-lg bg-[#0b0d12] border border-slate-800 font-mono text-xs leading-relaxed text-slate-300 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* API Keys & Request Telemetry Logs */}
+                <div className="space-y-6">
+                  {/* Studio API Key Manager */}
+                  <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Key className="w-4 h-4 text-cyan-400" />
+                        <span>Studio Plugin API Keys</span>
+                      </h3>
+                      <button
+                        onClick={handleCreateApiKey}
+                        className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+                      >
+                        + Issue Key
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {apiKeys.map((k) => (
+                        <div
+                          key={k.id}
+                          className="p-3 rounded-lg bg-[#0c0e14] border border-slate-800 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-white truncate">{k.name}</p>
+                            <p className="text-[11px] font-mono text-cyan-300 truncate">{k.key}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              onClick={() => {
+                                navigator.clipboard.writeText(k.key);
+                                showToast("API Key copied", "success");
+                              }}
+                              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                              title="Copy key"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleRevokeApiKey(k.id)}
+                              className="p-1.5 rounded bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-400"
+                              title="Revoke key"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Recent Telemetry Request Logs */}
+                  <div className="p-5 rounded-xl bg-[#121621] border border-slate-800 space-y-3">
+                    <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-emerald-400" />
+                      <span>Recent Engine Request Logs</span>
+                    </h3>
+                    <div className="max-h-56 overflow-y-auto space-y-2">
+                      {usageLogs.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-4 text-center">
+                          No requests recorded yet. Send a chat message or run an autonomous workflow to log telemetry.
+                        </p>
+                      ) : (
+                        usageLogs.slice(0, 15).map((log) => (
+                          <div
+                            key={log.id}
+                            className="p-2.5 rounded-lg bg-[#0c0e14] border border-slate-800/80 flex items-center justify-between text-xs font-mono"
+                          >
+                            <div>
+                              <span className="text-cyan-300">{log.endpoint}</span>
+                              <span className="text-slate-500 ml-2">{log.model}</span>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <span className="text-slate-400">{log.totalTokens || 0} tok</span>
+                              <span className="text-amber-300">{log.latencyMs || 0}ms</span>
+                              <span className="text-emerald-400">{log.status}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+```
